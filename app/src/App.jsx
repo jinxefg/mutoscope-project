@@ -1,0 +1,1192 @@
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import {
+  parseClipUrl, findClipUrl, embedUrl, fetchClipMeta, fallbackThumb, PLATFORMS,
+} from "./clips.js";
+import {
+  DEFAULT_CATEGORIES, OTHER, OTHER_COLOR, allCategoryNames, categoryColor,
+  addCategory, renameCategory, deleteCategory, effectiveCategory, isValidNewName,
+} from "./categories.js";
+import { loadClips, saveClips, loadCategories, saveCategories, loadKV, saveKV } from "./storage.js";
+import { supabase, syncConfigured, friendlyAuthError } from "./supabase.js";
+import { createSyncEngine } from "./sync.js";
+
+// ── Penny-arcade palette — brass & enamel. Theming lives on the chrome,
+//    never on the video surface (the one hard art-direction rule). ──────────
+const P = {
+  bg: "#16120C",
+  surface: "#221B12",
+  surfaceHi: "#2B2318",
+  border: "#3A2F1E",
+  brass: "#C9A24B",
+  brassSoft: "rgba(201,162,75,0.16)",
+  cream: "#F0E6D2",
+  muted: "#9C8E74",
+  mutedDeep: "#6E6350",
+  danger: "#B4533A",
+};
+const SERIF = "Georgia, 'Times New Roman', serif";
+const SANS = "system-ui, -apple-system, sans-serif";
+
+// ── Tiny icon kit (inline SVG paths, stroke style) ──────────────────────────
+const ICONS = {
+  plus: "M12 5v14M5 12h14",
+  x: "M6 6l12 12M18 6L6 18",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+  user: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-4 4-6 8-6s8 2 8 6",
+  play: "M8 5.5v13l11-6.5z",
+  pencil: "M4 20l4-1L20 7l-3-3L5 16l-1 4z",
+  check: "M5 13l4 4L19 7",
+  sync: "M21 12a9 9 0 01-15.5 6.2M3 12a9 9 0 0115.5-6.2M18.5 2v4h-4M5.5 22v-4h4",
+  eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
+  out: "M14 4h6v6M20 4L10 14M18 13v6H5V6h6",
+};
+function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d={d} stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+function Spin({ size = 15, color = P.bg }) {
+  return (
+    <span style={{
+      width: size, height: size, border: `2px solid ${color}`, borderTopColor: "transparent",
+      borderRadius: "50%", display: "inline-block", animation: "spin 0.8s linear infinite",
+    }} />
+  );
+}
+
+function timeAgo(iso) {
+  const s = Math.max(1, Math.floor((Date.now() - new Date(iso)) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+// ── The flip-card fan — Mutoscope's empty-state signature ───────────────────
+function FlipCards({ size = 96 }) {
+  const card = (rot, x, o) => (
+    <g transform={`translate(${x} 20) rotate(${rot} 30 60)`} opacity={o}>
+      <rect x="8" y="14" width="44" height="66" rx="5" fill={P.surfaceHi} stroke={P.brass} strokeWidth="1.6" />
+      <rect x="15" y="24" width="30" height="34" rx="3" fill={P.brassSoft} stroke={P.border} />
+      <path d="M26 37l10 6-10 6z" fill={P.brass} />
+    </g>
+  );
+  return (
+    <svg width={size} height={size} viewBox="0 0 120 120" aria-hidden="true">
+      <circle cx="60" cy="62" r="54" fill="none" stroke={P.border} strokeWidth="2" />
+      <circle cx="60" cy="62" r="47" fill="none" stroke={P.brass} strokeWidth="1" opacity="0.5" />
+      {card(-16, 8, 0.45)}
+      {card(0, 26, 0.7)}
+      {card(16, 44, 1)}
+    </svg>
+  );
+}
+
+// ── Auth ─────────────────────────────────────────────────────────────────────
+function AuthScreen({ onSkip }) {
+  const [stage, setStage] = useState("email"); // email | code | password
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const validEmail = () => /^\S+@\S+\.\S+$/.test(email.trim());
+
+  const sendLink = async () => {
+    if (!validEmail()) { setErr("That doesn't look like an email address."); return; }
+    setBusy(true); setErr("");
+    const { error } = await supabase.auth.signInWithOtp({
+      email: email.trim(),
+      options: { emailRedirectTo: window.location.origin + window.location.pathname },
+    });
+    setBusy(false);
+    if (error) { setErr(friendlyAuthError(error)); return; }
+    setStage("code");
+  };
+
+  const verify = async () => {
+    if (!code.trim()) { setErr("Type the code from the email."); return; }
+    setBusy(true); setErr("");
+    const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.trim(), type: "email" });
+    setBusy(false);
+    if (error) setErr(/expired|invalid/i.test(error.message) ? "That code didn't work — check it or resend." : friendlyAuthError(error));
+  };
+
+  const signInPassword = async () => {
+    if (!validEmail()) { setErr("That doesn't look like an email address."); return; }
+    setBusy(true); setErr("");
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    setBusy(false);
+    if (error) setErr(friendlyAuthError(error));
+  };
+
+  const inp = {
+    width: "100%", background: P.surface, border: `1px solid ${P.border}`,
+    borderRadius: 10, padding: "13px 14px", color: P.cream, fontSize: 16,
+    boxSizing: "border-box", fontFamily: "inherit", marginTop: 10,
+  };
+  const btn = (disabled) => ({
+    marginTop: 12, width: "100%", padding: "14px 0", borderRadius: 12, border: "none",
+    background: disabled ? P.border : P.brass, color: disabled ? P.muted : P.bg,
+    fontWeight: 700, fontSize: 15, cursor: disabled ? "default" : "pointer",
+    display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+  });
+  const linkBtn = {
+    background: "none", border: "none", color: P.muted, fontSize: 13,
+    cursor: "pointer", padding: 6, textDecoration: "underline",
+    textDecorationColor: P.border, fontFamily: "inherit",
+  };
+
+  return (
+    <div style={{
+      background: P.bg, minHeight: "100dvh", color: P.cream, fontFamily: SANS,
+      display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+      padding: "24px 20px",
+    }}>
+      <FlipCards size={84} />
+      <div style={{ width: "100%", maxWidth: 380, marginTop: 18 }}>
+        <h1 style={{ margin: "0 0 6px", fontSize: 28, fontFamily: SERIF, color: P.brass, textAlign: "center", letterSpacing: "0.5px" }}>
+          Mutoscope
+        </h1>
+        <p style={{ color: P.muted, fontSize: 14, lineHeight: 1.6, margin: "0 0 22px", textAlign: "center" }}>
+          {stage === "code"
+            ? <>Check <span style={{ color: P.cream }}>{email.trim()}</span> — tap the link, or type the 6-digit code here.</>
+            : "Sign in and your reel follows you across devices."}
+        </p>
+
+        {stage === "email" && (
+          <>
+            <input type="email" autoComplete="email" inputMode="email" value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && sendLink()}
+              placeholder="you@example.com" style={inp} />
+            <button onClick={sendLink} disabled={busy} style={btn(busy)}>
+              {busy ? <><Spin /> Sending…</> : "Email me a login link"}
+            </button>
+            <div style={{ textAlign: "center", marginTop: 10 }}>
+              <button onClick={() => { setStage("password"); setErr(""); }} style={linkBtn}>
+                Sign in with a password instead
+              </button>
+            </div>
+          </>
+        )}
+
+        {stage === "code" && (
+          <>
+            <input inputMode="numeric" autoComplete="one-time-code" value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && verify()}
+              placeholder="6-digit code" style={{ ...inp, letterSpacing: "0.15em" }} />
+            <button onClick={verify} disabled={busy} style={btn(busy)}>
+              {busy ? <><Spin /> Checking…</> : "Sign in"}
+            </button>
+            <div style={{ display: "flex", justifyContent: "center", gap: 14, marginTop: 12 }}>
+              <button onClick={sendLink} disabled={busy} style={linkBtn}>Resend email</button>
+              <button onClick={() => { setStage("email"); setCode(""); setErr(""); }} style={linkBtn}>Different email</button>
+            </div>
+          </>
+        )}
+
+        {stage === "password" && (
+          <>
+            <input type="email" autoComplete="email" inputMode="email" value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com" style={inp} />
+            <input type="password" autoComplete="current-password" value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && signInPassword()}
+              placeholder="Password" style={inp} />
+            <button onClick={signInPassword} disabled={busy} style={btn(busy)}>
+              {busy ? <><Spin /> Signing in…</> : "Sign in"}
+            </button>
+            <div style={{ textAlign: "center", marginTop: 10 }}>
+              <button onClick={() => { setStage("email"); setErr(""); }} style={linkBtn}>
+                Email me a link instead
+              </button>
+            </div>
+          </>
+        )}
+
+        {err && <p style={{ color: P.danger, fontSize: 13, margin: "12px 0 0", lineHeight: 1.5 }}>{err}</p>}
+
+        <div style={{ textAlign: "center", marginTop: 30 }}>
+          <button onClick={onSkip} style={{ ...linkBtn, color: P.mutedDeep }}>
+            Skip for now — keep everything on this device only
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Account sheet ────────────────────────────────────────────────────────────
+function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
+  const [pw, setPw] = useState("");
+  const [pwMsg, setPwMsg] = useState(null); // {ok, text}
+  const [busy, setBusy] = useState(false);
+  const [token, setToken] = useState(null);
+  const [tokenErr, setTokenErr] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const fetchToken = async () => {
+    setTokenErr("");
+    const { data, error } = await supabase.rpc("mu_save_token");
+    if (error) {
+      setTokenErr(/could not find|does not exist|schema cache/i.test(error.message)
+        ? "The save-token function isn't installed yet — run supabase/schema.sql first."
+        : friendlyAuthError(error));
+    } else setToken(data);
+  };
+  const copyToken = async () => {
+    try {
+      await navigator.clipboard.writeText(token);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* ignore */ }
+  };
+
+  const status = syncState.status === "syncing" ? "Syncing…"
+    : syncState.status === "error" ? `Sync failed: ${syncState.error}`
+    : syncState.at ? `Synced ${timeAgo(syncState.at)} ago`
+    : "Waiting for first sync";
+
+  const setPassword = async () => {
+    setBusy(true); setPwMsg(null);
+    const { error } = await supabase.auth.updateUser({ password: pw });
+    setBusy(false);
+    if (error) setPwMsg({ ok: false, text: friendlyAuthError(error) });
+    else { setPwMsg({ ok: true, text: "Password set — any device can sign in with it now." }); setPw(""); }
+  };
+
+  const rowBtn = {
+    width: "100%", padding: "13px 0", borderRadius: 12, border: `1px solid ${P.border}`,
+    background: P.surfaceHi, color: P.cream, fontWeight: 600, fontSize: 14, cursor: "pointer",
+    fontFamily: "inherit",
+  };
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end",
+    }} onClick={onClose}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 42px", borderTop: `1px solid ${P.border}` }}
+        onClick={(e) => e.stopPropagation()}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 18px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+          <span style={{ fontWeight: 700, fontSize: 17, fontFamily: SERIF, color: P.brass }}>Account</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 16 }}>
+          <span style={{
+            width: 40, height: 40, borderRadius: 12, background: P.brassSoft,
+            display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+          }}>
+            <Ico d={ICONS.user} color={P.brass} size={20} />
+          </span>
+          <span style={{ minWidth: 0 }}>
+            <span style={{ display: "block", fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{email}</span>
+            <span style={{ display: "block", color: syncState.status === "error" ? P.danger : P.muted, fontSize: 13, marginTop: 2 }}>{status}</span>
+          </span>
+        </div>
+
+        <button onClick={onSyncNow} disabled={syncState.status === "syncing"} style={rowBtn}>Sync now</button>
+
+        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+          <input type="password" autoComplete="new-password" value={pw} placeholder="New password (6+)"
+            onChange={(e) => setPw(e.target.value)}
+            style={{
+              flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 12,
+              padding: "0 13px", color: P.cream, fontSize: 14, fontFamily: "inherit",
+            }} />
+          <button onClick={setPassword} disabled={busy || pw.length < 6}
+            style={{ ...rowBtn, width: "auto", padding: "13px 16px", opacity: busy || pw.length < 6 ? 0.6 : 1 }}>
+            {busy ? "…" : "Set password"}
+          </button>
+        </div>
+        {pwMsg && <p style={{ color: pwMsg.ok ? P.brass : P.danger, fontSize: 12.5, margin: "8px 0 0" }}>{pwMsg.text}</p>}
+
+        <div style={{ margin: "16px 0 0", padding: 14, borderRadius: 12, border: `1px dashed ${P.border}` }}>
+          <p style={{ margin: 0, fontWeight: 700, fontSize: 14, color: P.cream }}>Share from YouTube & TikTok</p>
+          <p style={{ margin: "6px 0 10px", color: P.muted, fontSize: 12.5, lineHeight: 1.55 }}>
+            Install the “Save to Mutoscope” Shortcut (SHORTCUT.md in the repo) and give it this save
+            token — the share sheet then drops clips straight onto your shelf.
+          </p>
+          {token ? (
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <code style={{
+                flex: 1, background: P.bg, border: `1px solid ${P.border}`, borderRadius: 8,
+                padding: "8px 10px", color: P.brass, fontSize: 12, overflowWrap: "anywhere",
+              }}>{token}</code>
+              <button onClick={copyToken} style={{ ...rowBtn, width: "auto", padding: "10px 14px" }}>
+                {copied ? "Copied ✓" : "Copy"}
+              </button>
+            </div>
+          ) : (
+            <button onClick={fetchToken} disabled={busy} style={{
+              ...rowBtn, background: P.brassSoft, color: P.brass, border: `1px solid ${P.brass}55`,
+            }}>Show my save token</button>
+          )}
+          {tokenErr && <p style={{ color: P.danger, fontSize: 12.5, margin: "8px 0 0" }}>{tokenErr}</p>}
+        </div>
+
+        <button onClick={onSignOut} style={{ ...rowBtn, marginTop: 14, background: "transparent", color: P.danger }}>Sign out</button>
+        <p style={{ color: P.mutedDeep, fontSize: 12, margin: "13px 0 0", lineHeight: 1.5 }}>
+          Signing out keeps your clips on this device — they just stop syncing until you sign back in.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ── Category pieces ──────────────────────────────────────────────────────────
+function CatPill({ name, color, onClick, small }) {
+  return (
+    <button onClick={onClick} style={{
+      background: `${color}26`, border: `1px solid ${color}66`, color,
+      borderRadius: 999, padding: small ? "3px 10px" : "5px 12px",
+      fontSize: small ? 11.5 : 12.5, fontWeight: 600, cursor: onClick ? "pointer" : "default",
+      fontFamily: "inherit", whiteSpace: "nowrap",
+    }}>{name}</button>
+  );
+}
+
+function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", zIndex: 140,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end",
+    }} onClick={onClose}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 40px", borderTop: `1px solid ${P.border}` }}
+        onClick={(e) => e.stopPropagation()}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <span style={{ fontWeight: 700, fontSize: 16, fontFamily: SERIF, color: P.brass }}>Category</span>
+          <button onClick={onManage} style={{
+            background: "none", border: "none", color: P.muted, fontSize: 13, cursor: "pointer",
+            display: "flex", alignItems: "center", gap: 5, fontFamily: "inherit",
+          }}>
+            <Ico d={ICONS.pencil} color={P.muted} size={14} /> Edit
+          </button>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {allCategoryNames(cats).map((name) => {
+            const color = categoryColor(cats, name);
+            const active = name === current;
+            return (
+              <button key={name} onClick={() => onPick(name)} style={{
+                background: active ? color : `${color}22`, border: `1px solid ${color}`,
+                color: active ? P.bg : color, borderRadius: 999, padding: "8px 16px",
+                fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+              }}>{name}</button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Enamel swatches for custom categories — warm arcade tones, no purple.
+const SWATCHES = ["#C9A24B", "#7D9B76", "#B4533A", "#5E8B8A", "#C77E4F", "#A3803C", "#8F9E5E", "#96694E"];
+
+function CategoryManager({ cats, onChange, onClose }) {
+  const [newName, setNewName] = useState("");
+  const [newColor, setNewColor] = useState(SWATCHES[1]);
+  const [renaming, setRenaming] = useState(null); // {from, value}
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.8)", zIndex: 150,
+      display: "flex", alignItems: "center", justifyContent: "center", padding: 20,
+    }} onClick={onClose}>
+      <div style={{
+        background: P.surface, borderRadius: 18, padding: 20, width: "100%", maxWidth: 400,
+        border: `1px solid ${P.border}`, maxHeight: "80dvh", overflowY: "auto",
+      }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <span style={{ fontWeight: 700, fontSize: 16, fontFamily: SERIF, color: P.brass }}>Edit categories</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        {cats.map((c) => (
+          <div key={c.name} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: `1px solid ${P.border}` }}>
+            <span style={{ width: 14, height: 14, borderRadius: 4, background: c.color, flexShrink: 0 }} />
+            {renaming && renaming.from === c.name ? (
+              <>
+                <input autoFocus value={renaming.value}
+                  onChange={(e) => setRenaming({ ...renaming, value: e.target.value })}
+                  onKeyDown={(e) => e.key === "Enter" && (onChange("rename", c.name, renaming.value), setRenaming(null))}
+                  style={{
+                    flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 8,
+                    padding: "7px 10px", color: P.cream, fontSize: 14, fontFamily: "inherit",
+                  }} />
+                <button onClick={() => { onChange("rename", c.name, renaming.value); setRenaming(null); }}
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+                  <Ico d={ICONS.check} color={P.brass} size={17} />
+                </button>
+              </>
+            ) : (
+              <>
+                <span style={{ flex: 1, fontSize: 14.5 }}>{c.name}</span>
+                <button onClick={() => setRenaming({ from: c.name, value: c.name })}
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }} aria-label={`Rename ${c.name}`}>
+                  <Ico d={ICONS.pencil} color={P.muted} size={16} />
+                </button>
+                <button onClick={() => onChange("delete", c.name)}
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }} aria-label={`Delete ${c.name}`}>
+                  <Ico d={ICONS.trash} color={P.danger} size={16} />
+                </button>
+              </>
+            )}
+          </div>
+        ))}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", opacity: 0.75 }}>
+          <span style={{ width: 14, height: 14, borderRadius: 4, background: OTHER_COLOR, flexShrink: 0 }} />
+          <span style={{ flex: 1, fontSize: 14.5 }}>{OTHER}</span>
+          <span style={{ fontSize: 11.5, color: P.mutedDeep }}>always here</span>
+        </div>
+
+        <div style={{ marginTop: 14 }}>
+          <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+            {SWATCHES.map((c) => (
+              <button key={c} onClick={() => setNewColor(c)} aria-label={`color ${c}`} style={{
+                width: 24, height: 24, borderRadius: 7, background: c, cursor: "pointer",
+                border: newColor === c ? `2px solid ${P.cream}` : `2px solid transparent`,
+              }} />
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input value={newName} placeholder="New category" maxLength={24}
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && isValidNewName(cats, newName) && (onChange("add", newName, newColor), setNewName(""))}
+              style={{
+                flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 10,
+                padding: "10px 12px", color: P.cream, fontSize: 14, fontFamily: "inherit",
+              }} />
+            <button disabled={!isValidNewName(cats, newName)}
+              onClick={() => { onChange("add", newName, newColor); setNewName(""); }}
+              style={{
+                background: isValidNewName(cats, newName) ? P.brass : P.border,
+                color: isValidNewName(cats, newName) ? P.bg : P.muted,
+                border: "none", borderRadius: 10, padding: "0 16px", fontWeight: 700,
+                fontSize: 14, cursor: "pointer", fontFamily: "inherit",
+              }}>Add</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Save sheet ───────────────────────────────────────────────────────────────
+function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
+  const [url, setUrl] = useState(prefill || "");
+  const [cat, setCat] = useState(defaultCat);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const triedClipboard = useRef(false);
+
+  const parsed = useMemo(() => findClipUrl(url), [url]);
+
+  // The sheet opened from a tap — that user gesture lets us peek at the
+  // clipboard and prefill a copied link (the always-works capture path).
+  useEffect(() => {
+    if (prefill || triedClipboard.current || !navigator.clipboard?.readText) return;
+    triedClipboard.current = true;
+    navigator.clipboard.readText().then((text) => {
+      if (!text) return;
+      const hit = findClipUrl(text);
+      if (hit) setUrl(text.trim());
+    }).catch(() => {});
+  }, [prefill]);
+
+  const save = async () => {
+    if (!parsed) { setErr("Paste a YouTube Shorts or TikTok link."); return; }
+    setBusy(true); setErr("");
+    let meta = { title: null, creator: null, thumb: fallbackThumb(parsed), videoId: parsed.videoId, unavailable: false };
+    try { meta = await fetchClipMeta(parsed); } catch { /* placeholder metadata is fine */ }
+    onSave({
+      id: uid(),
+      url: parsed.url,
+      platform: parsed.platform,
+      videoId: meta.videoId || parsed.videoId,
+      title: meta.title || (parsed.platform === "youtube" ? "YouTube Short" : "TikTok"),
+      creator: meta.creator || null,
+      thumb: meta.thumb || null,
+      unavailable: !!meta.unavailable,
+      category: cat,
+      savedAt: new Date().toISOString(),
+      watchedAt: null,
+    });
+  };
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 130,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end",
+    }} onClick={onClose}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 40px", borderTop: `1px solid ${P.border}` }}
+        onClick={(e) => e.stopPropagation()}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
+        <span style={{ fontWeight: 700, fontSize: 16, fontFamily: SERIF, color: P.brass, display: "block", marginBottom: 12 }}>
+          Save a clip
+        </span>
+        <input autoFocus={!prefill} inputMode="url" value={url} placeholder="Paste a Shorts or TikTok link"
+          onChange={(e) => { setUrl(e.target.value); setErr(""); }}
+          onKeyDown={(e) => e.key === "Enter" && save()}
+          style={{
+            width: "100%", background: P.surfaceHi, border: `1px solid ${parsed ? P.brass : P.border}`,
+            borderRadius: 10, padding: "13px 14px", color: P.cream, fontSize: 15,
+            boxSizing: "border-box", fontFamily: "inherit",
+          }} />
+        {url && !parsed && (
+          <p style={{ color: P.muted, fontSize: 12.5, margin: "8px 0 0" }}>
+            Not a clip link yet — YouTube Shorts and TikTok links work here. (Instagram is parked: Meta walls off logged-out embeds.)
+          </p>
+        )}
+        {parsed && (
+          <p style={{ color: P.brass, fontSize: 12.5, margin: "8px 0 0", display: "flex", alignItems: "center", gap: 6 }}>
+            <Ico d={ICONS.check} color={P.brass} size={13} /> {PLATFORMS[parsed.platform].label} clip
+          </p>
+        )}
+
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 7, margin: "14px 0 0" }}>
+          {allCategoryNames(cats).map((name) => {
+            const color = categoryColor(cats, name);
+            const active = name === cat;
+            return (
+              <button key={name} onClick={() => setCat(name)} style={{
+                background: active ? color : `${color}22`, border: `1px solid ${color}`,
+                color: active ? P.bg : color, borderRadius: 999, padding: "6px 13px",
+                fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+              }}>{name}</button>
+            );
+          })}
+        </div>
+
+        <button onClick={save} disabled={busy || !parsed} style={{
+          marginTop: 16, width: "100%", padding: "14px 0", borderRadius: 12, border: "none",
+          background: busy || !parsed ? P.border : P.brass, color: busy || !parsed ? P.muted : P.bg,
+          fontWeight: 700, fontSize: 15, cursor: busy || !parsed ? "default" : "pointer",
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 8, fontFamily: "inherit",
+        }}>
+          {busy ? <><Spin /> Fetching the card…</> : "Save to the shelf"}
+        </button>
+        {err && <p style={{ color: P.danger, fontSize: 13, margin: "10px 0 0" }}>{err}</p>}
+      </div>
+    </div>
+  );
+}
+
+// ── Clip card (shelf) ────────────────────────────────────────────────────────
+function ClipCard({ clip, cats, onOpen, onDelete, onRecat }) {
+  const [imgDead, setImgDead] = useState(false);
+  const cat = effectiveCategory(cats, clip);
+  return (
+    <div style={{
+      background: P.surface, borderRadius: 14, overflow: "hidden",
+      border: `1px solid ${P.border}`, position: "relative",
+    }}>
+      <button onClick={onOpen} aria-label={`Watch ${clip.title}`} style={{
+        display: "block", width: "100%", padding: 0, border: "none", cursor: "pointer",
+        background: P.surfaceHi, position: "relative", aspectRatio: "9/13", overflow: "hidden",
+      }}>
+        {clip.thumb && !imgDead ? (
+          <img src={clip.thumb} alt="" loading="lazy" onError={() => setImgDead(true)}
+            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+        ) : (
+          <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <FlipCards size={64} />
+          </span>
+        )}
+        <span style={{
+          position: "absolute", inset: 0, background: "linear-gradient(180deg, transparent 55%, rgba(10,8,5,0.85))",
+        }} />
+        <span style={{
+          position: "absolute", left: "50%", top: "44%", transform: "translate(-50%,-50%)",
+          width: 42, height: 42, borderRadius: "50%", background: "rgba(10,8,5,0.55)",
+          border: `1.5px solid ${P.brass}`, display: "flex", alignItems: "center", justifyContent: "center",
+        }}>
+          <Ico d={ICONS.play} color={P.brass} size={20} />
+        </span>
+        {clip.unavailable && (
+          <span style={{
+            position: "absolute", top: 8, left: 8, background: "rgba(10,8,5,0.8)", color: P.muted,
+            fontSize: 10.5, padding: "3px 8px", borderRadius: 6, border: `1px solid ${P.border}`,
+          }}>no longer available</span>
+        )}
+        {clip.watchedAt && (
+          <span title="Watched" style={{
+            position: "absolute", top: 8, right: 8, background: "rgba(10,8,5,0.7)",
+            borderRadius: 999, padding: "3px 8px", display: "flex", alignItems: "center", gap: 4,
+            border: `1px solid ${P.brass}55`,
+          }}>
+            <Ico d={ICONS.eye} color={P.brass} size={12} />
+          </span>
+        )}
+        <span style={{
+          position: "absolute", left: 10, right: 10, bottom: 8, textAlign: "left",
+          color: P.cream, fontSize: 12.5, fontWeight: 600, lineHeight: 1.35,
+          display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
+        }}>{clip.title}</span>
+      </button>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 10px" }}>
+        <CatPill small name={cat} color={categoryColor(cats, cat)} onClick={onRecat} />
+        <span style={{ flex: 1, color: P.mutedDeep, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {clip.creator || PLATFORMS[clip.platform].label}
+        </span>
+        <button onClick={onDelete} aria-label="Delete clip" style={{ background: "none", border: "none", cursor: "pointer", padding: 3 }}>
+          <Ico d={ICONS.trash} color={P.mutedDeep} size={15} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Swipe pager — the signature surface ──────────────────────────────────────
+// Stay on a clip this long and it earns the badge. Overridable so the checks
+// don't have to wait eight real seconds.
+const WATCH_DWELL_MS =
+  (typeof window !== "undefined" && window.__MUTO_DWELL_MS) || 8000;
+
+function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onClose }) {
+  const [active, setActive] = useState(startIndex);
+  const [pickerFor, setPickerFor] = useState(null);
+  const containerRef = useRef(null);
+  const slideRefs = useRef([]);
+
+  // Scroll the starting clip into place before paint.
+  useEffect(() => {
+    const el = slideRefs.current[startIndex];
+    if (el) el.scrollIntoView({ block: "start" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Track which slide owns the screen.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting && e.intersectionRatio >= 0.6) {
+            const idx = Number(e.target.dataset.idx);
+            setActive(idx);
+          }
+        }
+      },
+      { root: container, threshold: 0.6 }
+    );
+    slideRefs.current.forEach((el) => el && io.observe(el));
+    return () => io.disconnect();
+  }, [clips.length]);
+
+  // Watched = a soft signal: the clip actually held the screen for a while.
+  // Never a mover, never a deleter — it just earns a quiet badge.
+  useEffect(() => {
+    const clip = clips[active];
+    if (!clip || clip.watchedAt) return;
+    const t = setTimeout(() => onWatched(clip.id), WATCH_DWELL_MS);
+    return () => clearTimeout(t);
+  }, [active, clips, onWatched]);
+
+  // Lock the shelf's scroll while the pager owns the screen.
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  if (!clips.length) return null;
+  const current = clips[Math.min(active, clips.length - 1)];
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "#000", zIndex: 110 }}>
+      <div ref={containerRef} style={{
+        height: "100dvh", overflowY: "auto", scrollSnapType: "y mandatory",
+        overscrollBehavior: "contain",
+      }}>
+        {clips.map((clip, i) => {
+          const near = Math.abs(i - active) <= 1;
+          const src = near ? embedUrl(clip) : null;
+          return (
+            <div key={clip.id} data-idx={i} ref={(el) => (slideRefs.current[i] = el)}
+              style={{
+                height: "100dvh", scrollSnapAlign: "start", scrollSnapStop: "always",
+                position: "relative", display: "flex", alignItems: "center", justifyContent: "center",
+                background: "#000",
+              }}>
+              {src ? (
+                <iframe title={clip.title} src={src} allowFullScreen
+                  allow="autoplay; encrypted-media; picture-in-picture; web-share"
+                  style={{ width: "100%", height: "100%", border: "none", display: "block" }} />
+              ) : near && clip.platform === "tiktok" && !clip.videoId ? (
+                <div style={{ textAlign: "center", color: P.muted, padding: 30, fontFamily: SANS }}>
+                  <FlipCards size={72} />
+                  <p style={{ fontSize: 14, lineHeight: 1.6, maxWidth: 260, margin: "14px auto 0" }}>
+                    This TikTok link never resolved to a playable id.
+                  </p>
+                  <a href={clip.url} target="_blank" rel="noreferrer" style={{
+                    color: P.brass, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10,
+                  }}>
+                    Open on TikTok <Ico d={ICONS.out} color={P.brass} size={14} />
+                  </a>
+                </div>
+              ) : (
+                clip.thumb && <img src={clip.thumb} alt="" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain", opacity: 0.5 }} />
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Chrome — brass on black, wrapped around the players, never over them */}
+      <div style={{
+        position: "fixed", top: 0, left: 0, right: 0, padding: "12px 14px",
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        pointerEvents: "none", fontFamily: SANS,
+      }}>
+        <span style={{
+          color: P.brass, fontSize: 12.5, fontWeight: 700, background: "rgba(10,8,5,0.65)",
+          padding: "5px 11px", borderRadius: 999, border: `1px solid ${P.brass}44`,
+        }}>{active + 1} / {clips.length}</span>
+        <button onClick={onClose} aria-label="Close" style={{
+          pointerEvents: "auto", background: "rgba(10,8,5,0.65)", border: `1px solid ${P.brass}44`,
+          borderRadius: 999, width: 34, height: 34, cursor: "pointer",
+          display: "flex", alignItems: "center", justifyContent: "center",
+        }}>
+          <Ico d={ICONS.x} color={P.cream} size={16} />
+        </button>
+      </div>
+
+      <div style={{
+        position: "fixed", left: 0, right: 0, bottom: 0, padding: "10px 14px 26px",
+        display: "flex", alignItems: "center", gap: 8, fontFamily: SANS,
+        background: "linear-gradient(180deg, transparent, rgba(0,0,0,0.55))", pointerEvents: "none",
+      }}>
+        <span style={{ pointerEvents: "auto" }}>
+          <CatPill small name={effectiveCategory(cats, current)}
+            color={categoryColor(cats, effectiveCategory(cats, current))}
+            onClick={() => setPickerFor(current.id)} />
+        </span>
+        <span style={{
+          flex: 1, color: P.cream, fontSize: 12.5, overflow: "hidden",
+          textOverflow: "ellipsis", whiteSpace: "nowrap", textShadow: "0 1px 3px rgba(0,0,0,0.8)",
+        }}>
+          {current.creator ? `${current.creator} · ` : ""}{current.title}
+          {current.watchedAt && <span style={{ color: P.brass }}> · watched</span>}
+        </span>
+        <button onClick={() => onDelete(current.id)} aria-label="Delete clip" style={{
+          pointerEvents: "auto", background: "rgba(10,8,5,0.65)", border: `1px solid ${P.border}`,
+          borderRadius: 999, width: 34, height: 34, cursor: "pointer",
+          display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+        }}>
+          <Ico d={ICONS.trash} color={P.danger} size={15} />
+        </button>
+      </div>
+
+      {pickerFor && (
+        <CategoryPickerSheet cats={cats} current={effectiveCategory(cats, current)}
+          onPick={(name) => { onRecat(pickerFor, name); setPickerFor(null); }}
+          onManage={() => {}} onClose={() => setPickerFor(null)} />
+      )}
+    </div>
+  );
+}
+
+// ── App ──────────────────────────────────────────────────────────────────────
+export default function App() {
+  const [clips, setClips] = useState([]);
+  const [cats, setCats] = useState(DEFAULT_CATEGORIES);
+  const [loaded, setLoaded] = useState(false);
+  const [filter, setFilter] = useState("All");
+  const [unwatchedOnly, setUnwatchedOnly] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [prefill, setPrefill] = useState("");
+  // Default sticks — the zero-friction rule — and survives a relaunch.
+  const [lastCat, setLastCatState] = useState(() => {
+    try { return localStorage.getItem("mu_last_cat") || OTHER; } catch { return OTHER; }
+  });
+  const setLastCat = (name) => {
+    setLastCatState(name);
+    try { localStorage.setItem("mu_last_cat", name); } catch { /* ignore */ }
+  };
+  const [managingCats, setManagingCats] = useState(false);
+  const [pickerFor, setPickerFor] = useState(null); // clip id being recategorized from the shelf
+  const [swipe, setSwipe] = useState(null); // {ids, startIndex} — snapshot so the feed can't reshuffle underfoot
+  const [undo, setUndo] = useState(null); // {clip, at}
+  const [session, setSession] = useState(null);
+  const [authSkipped, setAuthSkipped] = useState(() => localStorage.getItem("mu_skip_login") === "1");
+  const [showAccount, setShowAccount] = useState(false);
+  const [syncState, setSyncState] = useState({ status: "idle", at: null, error: null });
+  const engineRef = useRef(null);
+  const stateRef = useRef({ clips: [], cats: DEFAULT_CATEGORIES });
+  stateRef.current = { clips, cats };
+
+  // — load —
+  useEffect(() => {
+    (async () => {
+      const [cl, ca] = await Promise.all([loadClips(), loadCategories()]);
+      setClips(cl);
+      if (ca) setCats(ca);
+      setLoaded(true);
+    })();
+  }, []);
+
+  // — persist —
+  useEffect(() => { if (loaded) saveClips(clips); }, [clips, loaded]);
+  useEffect(() => { if (loaded) saveCategories(cats); }, [cats, loaded]);
+
+  // — share target / ?add= deep link (Android share sheet; iOS Shortcut) —
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const shared = [q.get("add"), q.get("url"), q.get("text"), q.get("title")].filter(Boolean).join(" ");
+    if (!shared) return;
+    const hit = findClipUrl(shared);
+    if (hit) { setPrefill(hit.url); setShowAdd(true); }
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
+
+  // — auth session —
+  useEffect(() => {
+    if (!syncConfigured) return;
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  // — Shortcut inbox drain —
+  // URLs the iOS Shortcut dropped into mu_inbox while we were away become real
+  // clips here (metadata fetched client-side), then their inbox rows go away.
+  // Harmless no-op until schema.sql's inbox tables exist.
+  const drainInbox = useCallback(async (uidVal) => {
+    if (!supabase || !uidVal) return;
+    try {
+      const { data, error } = await supabase
+        .from("mu_inbox").select("id,url").eq("user_id", uidVal)
+        .order("created_at", { ascending: true }).limit(50);
+      if (error || !data || !data.length) return;
+      const added = [];
+      for (const row of data) {
+        const hit = findClipUrl(row.url);
+        if (hit) {
+          const already = stateRef.current.clips.concat(added).some((c) =>
+            c.url === hit.url || (hit.videoId && c.videoId === hit.videoId && c.platform === hit.platform));
+          if (!already) {
+            let meta = { title: null, creator: null, thumb: fallbackThumb(hit), videoId: hit.videoId, unavailable: false };
+            try { meta = await fetchClipMeta(hit); } catch { /* placeholder metadata is fine */ }
+            added.push({
+              id: uid(), url: hit.url, platform: hit.platform,
+              videoId: meta.videoId || hit.videoId,
+              title: meta.title || (hit.platform === "youtube" ? "YouTube Short" : "TikTok"),
+              creator: meta.creator || null, thumb: meta.thumb || null,
+              unavailable: !!meta.unavailable, category: OTHER,
+              savedAt: new Date().toISOString(), watchedAt: null,
+            });
+          }
+        }
+        await supabase.from("mu_inbox").delete().eq("id", row.id);
+      }
+      if (added.length) setClips((cl) => [...added, ...cl]);
+    } catch { /* inbox not installed yet — schema.sql pending */ }
+  }, []);
+
+  // — sync engine —
+  const runFullSync = useCallback(async () => {
+    const engine = engineRef.current;
+    if (!engine || engine.busy) return;
+    setSyncState((s) => ({ ...s, status: "syncing", error: null }));
+    try {
+      const res = await engine.fullSync(stateRef.current);
+      if (res && res.changed) {
+        setClips(res.state.clips);
+        if (res.state.cats) setCats(res.state.cats);
+      }
+      setSyncState({ status: "idle", at: new Date().toISOString(), error: null });
+      const s = await supabase.auth.getSession();
+      drainInbox(s && s.data.session ? s.data.session.user.id : null);
+    } catch (e) {
+      setSyncState((s) => ({ ...s, status: "error", error: e.message }));
+    }
+  }, [drainInbox]);
+
+  useEffect(() => {
+    if (!syncConfigured || !session || !loaded) { engineRef.current = null; return; }
+    engineRef.current = createSyncEngine(supabase, session.user.id, { load: loadKV, save: saveKV });
+    runFullSync();
+    const onVisible = () => document.visibilityState === "visible" && runFullSync();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [session, loaded, runFullSync]);
+
+  // Debounced push after edits.
+  useEffect(() => {
+    if (!engineRef.current || !loaded) return;
+    const t = setTimeout(() => {
+      const engine = engineRef.current;
+      if (!engine || engine.busy) return;
+      engine.pushChanges(stateRef.current)
+        .then(() => setSyncState((s) => (s.status === "error" ? s : { ...s, at: new Date().toISOString() })))
+        .catch((e) => setSyncState((s) => ({ ...s, status: "error", error: e.message })));
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [clips, cats, loaded]);
+
+  // — mutations —
+  const addClip = (clip) => {
+    setClips((cl) => [clip, ...cl.filter((c) => c.url !== clip.url)]);
+    setLastCat(clip.category);
+    setShowAdd(false);
+    setPrefill("");
+  };
+  const removeClip = (id) => {
+    const clip = clips.find((c) => c.id === id);
+    setClips((cl) => cl.filter((c) => c.id !== id));
+    if (swipe) {
+      const ids = swipe.ids.filter((x) => x !== id);
+      if (!ids.length) setSwipe(null);
+      else setSwipe({ ...swipe, ids });
+    }
+    if (clip) setUndo({ clip, at: Date.now() });
+  };
+  const undoDelete = () => {
+    if (undo) setClips((cl) => [undo.clip, ...cl]);
+    setUndo(null);
+  };
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 6000);
+    return () => clearTimeout(t);
+  }, [undo]);
+
+  const recatClip = (id, name) => {
+    setClips((cl) => cl.map((c) => (c.id === id ? { ...c, category: name } : c)));
+    setLastCat(name);
+    setPickerFor(null);
+  };
+  const markWatched = useCallback((id) => {
+    setClips((cl) => cl.map((c) => (c.id === id && !c.watchedAt ? { ...c, watchedAt: new Date().toISOString() } : c)));
+  }, []);
+
+  const changeCats = (op, a, b) => {
+    if (op === "add") setCats((c) => addCategory(c, a, b));
+    if (op === "rename") {
+      const res = renameCategory(cats, clips, a, b);
+      setCats(res.cats); setClips(res.clips);
+      if (filter === a) setFilter(res.cats.some((c) => c.name === b.trim()) ? b.trim() : "All");
+    }
+    if (op === "delete") {
+      const res = deleteCategory(cats, clips, a);
+      setCats(res.cats); setClips(res.clips);
+      if (filter === a) setFilter("All");
+    }
+  };
+
+  // — filtering —
+  const filtered = useMemo(() => {
+    let list = clips;
+    if (filter !== "All") list = list.filter((c) => effectiveCategory(cats, c) === filter);
+    if (unwatchedOnly) list = list.filter((c) => !c.watchedAt);
+    return list;
+  }, [clips, cats, filter, unwatchedOnly]);
+
+  const openSwipe = (clipId) => {
+    const ids = filtered.map((c) => c.id);
+    const startIndex = Math.max(0, ids.indexOf(clipId));
+    if (ids.length) setSwipe({ ids, startIndex });
+  };
+  const swipeClips = useMemo(() => {
+    if (!swipe) return [];
+    const byId = new Map(clips.map((c) => [c.id, c]));
+    return swipe.ids.map((id) => byId.get(id)).filter(Boolean);
+  }, [swipe, clips]);
+
+  // — render —
+  if (!loaded) {
+    return (
+      <div style={{
+        background: P.bg, minHeight: "100dvh", display: "flex", flexDirection: "column",
+        alignItems: "center", justifyContent: "center", gap: 16, color: P.muted, fontFamily: SANS,
+      }}>
+        <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+        <FlipCards size={72} />
+        <span style={{ fontSize: 14 }}>Cranking up…</span>
+      </div>
+    );
+  }
+
+  if (syncConfigured && !session && !authSkipped) {
+    return (
+      <>
+        <style>{`*{box-sizing:border-box}input{outline:none}input::placeholder{color:${P.mutedDeep}}@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+        <AuthScreen onSkip={() => { localStorage.setItem("mu_skip_login", "1"); setAuthSkipped(true); }} />
+      </>
+    );
+  }
+
+  const chip = (label, active, color, onClick) => (
+    <button key={label} onClick={onClick} style={{
+      background: active ? (color || P.brass) : "transparent",
+      border: `1px solid ${active ? (color || P.brass) : P.border}`,
+      color: active ? P.bg : (color || P.muted),
+      borderRadius: 999, padding: "7px 14px", fontSize: 13, fontWeight: 700,
+      cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit", flexShrink: 0,
+    }}>{label}</button>
+  );
+
+  return (
+    <div style={{ background: P.bg, minHeight: "100dvh", color: P.cream, fontFamily: SANS }}>
+      <style>{`
+        *{box-sizing:border-box}
+        input{outline:none}
+        input::placeholder{color:${P.mutedDeep}}
+        @keyframes spin{to{transform:rotate(360deg)}}
+        ::-webkit-scrollbar{display:none}
+        body{margin:0;background:${P.bg}}
+      `}</style>
+
+      {/* Header */}
+      <header style={{
+        padding: "18px 18px 0", display: "flex", alignItems: "center", gap: 10,
+        maxWidth: 720, margin: "0 auto",
+      }}>
+        <h1 style={{ margin: 0, fontSize: 24, fontFamily: SERIF, color: P.brass, letterSpacing: "0.5px", flex: 1 }}>
+          Mutoscope
+        </h1>
+        {syncConfigured && (
+          <button onClick={() => (session ? setShowAccount(true) : (localStorage.removeItem("mu_skip_login"), setAuthSkipped(false)))}
+            aria-label="Account" style={{
+              background: P.surface, border: `1px solid ${P.border}`, borderRadius: 12,
+              width: 38, height: 38, cursor: "pointer", display: "flex", alignItems: "center",
+              justifyContent: "center", position: "relative",
+            }}>
+            <Ico d={ICONS.user} color={session ? P.brass : P.muted} size={18} />
+            {session && <span style={{ position: "absolute", top: 6, right: 6, width: 6, height: 6, borderRadius: 3, background: P.brass }} />}
+          </button>
+        )}
+        <button onClick={() => setShowAdd(true)} aria-label="Save a clip" style={{
+          background: P.brass, border: "none", borderRadius: 12, width: 38, height: 38,
+          cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
+        }}>
+          <Ico d={ICONS.plus} color={P.bg} size={19} width={2.4} />
+        </button>
+      </header>
+
+      {/* Filter bar — always visible, the "easier to look for" half */}
+      <div style={{
+        display: "flex", gap: 7, overflowX: "auto", padding: "14px 18px 4px",
+        maxWidth: 720, margin: "0 auto",
+      }}>
+        {chip("All", filter === "All", null, () => setFilter("All"))}
+        {allCategoryNames(cats).map((name) =>
+          chip(name, filter === name, categoryColor(cats, name), () => setFilter(filter === name ? "All" : name))
+        )}
+        <span style={{ width: 1, background: P.border, margin: "4px 3px", flexShrink: 0 }} />
+        {chip("Unwatched", unwatchedOnly, null, () => setUnwatchedOnly(!unwatchedOnly))}
+      </div>
+
+      {/* Shelf */}
+      <main style={{ padding: "12px 18px 90px", maxWidth: 720, margin: "0 auto" }}>
+        {filtered.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "64px 20px", color: P.muted }}>
+            <FlipCards />
+            <p style={{ fontFamily: SERIF, fontSize: 18, color: P.cream, margin: "18px 0 6px" }}>
+              {clips.length === 0 ? "The reel is empty" : "Nothing here"}
+            </p>
+            <p style={{ fontSize: 13.5, lineHeight: 1.6, maxWidth: 280, margin: "0 auto" }}>
+              {clips.length === 0
+                ? "Save a Short or a TikTok worth keeping and it lands on this shelf — your feed, your categories, nobody's algorithm."
+                : unwatchedOnly ? "Everything in this view has been watched." : "No clips in this category yet."}
+            </p>
+            {clips.length === 0 && (
+              <button onClick={() => setShowAdd(true)} style={{
+                marginTop: 18, background: P.brass, color: P.bg, border: "none", borderRadius: 12,
+                padding: "12px 22px", fontWeight: 700, fontSize: 14, cursor: "pointer", fontFamily: "inherit",
+              }}>Save your first clip</button>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12 }}>
+            {filtered.map((clip) => (
+              <ClipCard key={clip.id} clip={clip} cats={cats}
+                onOpen={() => openSwipe(clip.id)}
+                onDelete={() => removeClip(clip.id)}
+                onRecat={() => setPickerFor(clip.id)} />
+            ))}
+          </div>
+        )}
+      </main>
+
+      {/* Crank it — enter the feed on whatever's filtered */}
+      {filtered.length > 0 && (
+        <button onClick={() => openSwipe(filtered[0].id)} style={{
+          position: "fixed", bottom: 22, left: "50%", transform: "translateX(-50%)",
+          background: P.brass, color: P.bg, border: "none", borderRadius: 999,
+          padding: "13px 26px", fontWeight: 800, fontSize: 14.5, cursor: "pointer",
+          display: "flex", alignItems: "center", gap: 8, fontFamily: "inherit",
+          boxShadow: "0 6px 24px rgba(0,0,0,0.5)", zIndex: 100,
+        }}>
+          <Ico d={ICONS.play} color={P.bg} size={16} /> Watch{filter !== "All" ? ` · ${filter}` : ""}{unwatchedOnly ? " · unwatched" : ""}
+        </button>
+      )}
+
+      {/* Undo toast */}
+      {undo && (
+        <div style={{
+          position: "fixed", bottom: 80, left: "50%", transform: "translateX(-50%)",
+          background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 12,
+          padding: "10px 14px", display: "flex", alignItems: "center", gap: 12, zIndex: 105,
+          boxShadow: "0 6px 20px rgba(0,0,0,0.5)",
+        }}>
+          <span style={{ fontSize: 13, color: P.muted }}>Clip removed</span>
+          <button onClick={undoDelete} style={{
+            background: "none", border: "none", color: P.brass, fontWeight: 700,
+            fontSize: 13, cursor: "pointer", fontFamily: "inherit",
+          }}>Undo</button>
+        </div>
+      )}
+
+      {/* Sheets & overlays */}
+      {showAdd && (
+        <SaveSheet cats={cats} defaultCat={lastCat} prefill={prefill}
+          onSave={addClip} onClose={() => { setShowAdd(false); setPrefill(""); }} />
+      )}
+      {pickerFor && (
+        <CategoryPickerSheet cats={cats}
+          current={effectiveCategory(cats, clips.find((c) => c.id === pickerFor) || {})}
+          onPick={(name) => recatClip(pickerFor, name)}
+          onManage={() => { setPickerFor(null); setManagingCats(true); }}
+          onClose={() => setPickerFor(null)} />
+      )}
+      {managingCats && <CategoryManager cats={cats} onChange={changeCats} onClose={() => setManagingCats(false)} />}
+      {swipe && swipeClips.length > 0 && (
+        <SwipePager clips={swipeClips} cats={cats}
+          startIndex={Math.min(swipe.startIndex, swipeClips.length - 1)}
+          onWatched={markWatched} onDelete={removeClip} onRecat={recatClip}
+          onClose={() => setSwipe(null)} />
+      )}
+      {showAccount && session && (
+        <AccountSheet email={session.user.email} syncState={syncState}
+          onSyncNow={runFullSync}
+          onSignOut={async () => { await supabase.auth.signOut(); setShowAccount(false); }}
+          onClose={() => setShowAccount(false)} />
+      )}
+    </div>
+  );
+}

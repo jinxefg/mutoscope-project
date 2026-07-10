@@ -1,7 +1,9 @@
 # Mutoscope — Concept
 
 > Home: `projects/mutoscope/` (renamed from `projects/shortform/` when the name landed, 2026-07-10).
-> Status: **named + channel live (#mutoscope-project); v0 gated on concept read-back + stack confirm.**
+> Status: **v0 BUILT + LIVE at https://jinxefg.github.io/mutoscope/ (2026-07-10, her "go").**
+> App in `app/`; accounts/sync/share-Shortcut code shipped but dormant until her Supabase
+> project exists (`app/supabase/SETUP.md`); GitHub repo pending her creation (PAT 403).
 > The name: the 1895 flip-card machine — one viewer, cranking through short looping films. It IS this app, 130 years early. Availability pass was search-level only; full trademark diligence before any domain/store spend.
 
 ## The pitch

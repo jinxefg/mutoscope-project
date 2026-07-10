@@ -46,13 +46,30 @@ export function renameCategory(cats, clips, from, to) {
   };
 }
 
-// Delete sends its clips to Other — nothing is ever orphaned or lost.
-export function deleteCategory(cats, clips, name) {
+// Delete sends its clips to a destination the owner picked (Other by
+// default) — nothing is ever orphaned or lost.
+export function deleteCategoryTo(cats, clips, name, dest) {
   if (name === OTHER) return { cats, clips };
+  const target =
+    dest !== name && (dest === OTHER || cats.some((c) => c.name === dest)) ? dest : OTHER;
   return {
     cats: cats.filter((c) => c.name !== name),
-    clips: clips.map((cl) => (cl.category === name ? { ...cl, category: OTHER } : cl)),
+    clips: clips.map((cl) => (cl.category === name ? { ...cl, category: target } : cl)),
   };
+}
+
+export function deleteCategory(cats, clips, name) {
+  return deleteCategoryTo(cats, clips, name, OTHER);
+}
+
+// Reorder — the set's order IS the chip row's order, so it's the owner's.
+export function moveCategory(cats, name, dir) {
+  const i = cats.findIndex((c) => c.name === name);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= cats.length) return cats;
+  const next = [...cats];
+  [next[i], next[j]] = [next[j], next[i]];
+  return next;
 }
 
 // A clip whose category no longer exists renders as Other.

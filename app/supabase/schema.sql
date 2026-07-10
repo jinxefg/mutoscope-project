@@ -109,3 +109,49 @@ $$;
 
 grant execute on function public.mu_save(text, text) to anon;
 grant execute on function public.mu_save_token() to authenticated;
+
+-- ── Short-link resolve ───────────────────────────────────────────────────────
+-- TikTok share-sheet links (tiktok.com/t/…, vm.tiktok.com/…) carry no video
+-- id — only the redirect knows the canonical post URL, and a browser can't
+-- read a cross-origin redirect. This RPC follows it server-side. The app
+-- calls it for any saved clip stuck without a playable id.
+-- (This block is idempotent and safe to paste on its own into a project
+-- that already ran the schema above.)
+
+create extension if not exists http with schema extensions;
+
+create or replace function public.mu_resolve(short_url text)
+returns text
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+declare
+  resp extensions.http_response;
+  loc text;
+begin
+  if auth.uid() is null then
+    raise exception 'not signed in';
+  end if;
+  if short_url is null or length(short_url) > 2048
+     or short_url !~* '^https://((www|m|vm|vt)\.)?tiktok\.com/' then
+    raise exception 'bad url';
+  end if;
+  resp := extensions.http_get(short_url);
+  -- Redirect not followed (30x): the canonical URL is the Location header.
+  select h.value into loc
+    from unnest(resp.headers) h
+    where lower(h.field) = 'location'
+    limit 1;
+  -- Redirect followed to the page (200): fish the canonical URL from the HTML.
+  if loc is null then
+    loc := substring(resp.content from 'rel="canonical"[^>]*href="([^"]+)"');
+  end if;
+  if loc is null then
+    loc := substring(resp.content from 'property="og:url"[^>]*content="([^"]+)"');
+  end if;
+  return coalesce(loc, short_url);
+end;
+$$;
+
+grant execute on function public.mu_resolve(text) to authenticated;
+revoke execute on function public.mu_resolve(text) from anon;

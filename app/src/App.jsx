@@ -4,10 +4,10 @@ import {
 } from "./clips.js";
 import {
   DEFAULT_CATEGORIES, OTHER, OTHER_COLOR, allCategoryNames, categoryColor,
-  addCategory, renameCategory, deleteCategory, effectiveCategory, isValidNewName,
+  addCategory, renameCategory, deleteCategoryTo, moveCategory, effectiveCategory, isValidNewName,
 } from "./categories.js";
 import { loadClips, saveClips, loadCategories, saveCategories, loadKV, saveKV } from "./storage.js";
-import { supabase, syncConfigured, friendlyAuthError } from "./supabase.js";
+import { supabase, syncConfigured, friendlyAuthError, resolveShortLink } from "./supabase.js";
 import { createSyncEngine } from "./sync.js";
 
 // ── Penny-arcade palette — brass & enamel. Theming lives on the chrome,
@@ -39,6 +39,8 @@ const ICONS = {
   sync: "M21 12a9 9 0 01-15.5 6.2M3 12a9 9 0 0115.5-6.2M18.5 2v4h-4M5.5 22v-4h4",
   eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
   out: "M14 4h6v6M20 4L10 14M18 13v6H5V6h6",
+  up: "M12 19V5M5 12l7-7 7 7",
+  down: "M12 5v14M5 12l7 7 7-7",
 };
 function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
   return (
@@ -397,10 +399,18 @@ function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
 // Enamel swatches for custom categories — warm arcade tones, no purple.
 const SWATCHES = ["#C9A24B", "#7D9B76", "#B4533A", "#5E8B8A", "#C77E4F", "#A3803C", "#8F9E5E", "#96694E"];
 
-function CategoryManager({ cats, onChange, onClose }) {
+function CategoryManager({ cats, counts, onChange, onClose }) {
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(SWATCHES[1]);
   const [renaming, setRenaming] = useState(null); // {from, value}
+  const [deleting, setDeleting] = useState(null); // category name awaiting a destination
+
+  // Delete never loses a clip: empty categories go quietly, occupied ones
+  // first ask where their clips should live.
+  const askDelete = (name) => {
+    if ((counts[name] || 0) === 0) onChange("deleteTo", name, OTHER);
+    else setDeleting(name);
+  };
 
   return (
     <div style={{
@@ -418,35 +428,76 @@ function CategoryManager({ cats, onChange, onClose }) {
           </button>
         </div>
 
-        {cats.map((c) => (
-          <div key={c.name} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: `1px solid ${P.border}` }}>
-            <span style={{ width: 14, height: 14, borderRadius: 4, background: c.color, flexShrink: 0 }} />
-            {renaming && renaming.from === c.name ? (
-              <>
-                <input autoFocus value={renaming.value}
-                  onChange={(e) => setRenaming({ ...renaming, value: e.target.value })}
-                  onKeyDown={(e) => e.key === "Enter" && (onChange("rename", c.name, renaming.value), setRenaming(null))}
-                  style={{
-                    flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 8,
-                    padding: "7px 10px", color: P.cream, fontSize: 14, fontFamily: "inherit",
-                  }} />
-                <button onClick={() => { onChange("rename", c.name, renaming.value); setRenaming(null); }}
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
-                  <Ico d={ICONS.check} color={P.brass} size={17} />
-                </button>
-              </>
-            ) : (
-              <>
-                <span style={{ flex: 1, fontSize: 14.5 }}>{c.name}</span>
-                <button onClick={() => setRenaming({ from: c.name, value: c.name })}
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }} aria-label={`Rename ${c.name}`}>
-                  <Ico d={ICONS.pencil} color={P.muted} size={16} />
-                </button>
-                <button onClick={() => onChange("delete", c.name)}
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }} aria-label={`Delete ${c.name}`}>
-                  <Ico d={ICONS.trash} color={P.danger} size={16} />
-                </button>
-              </>
+        {cats.map((c, i) => (
+          <div key={c.name} style={{ borderBottom: `1px solid ${P.border}` }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0" }}>
+              <span style={{ width: 14, height: 14, borderRadius: 4, background: c.color, flexShrink: 0 }} />
+              {renaming && renaming.from === c.name ? (
+                <>
+                  <input autoFocus value={renaming.value}
+                    onChange={(e) => setRenaming({ ...renaming, value: e.target.value })}
+                    onKeyDown={(e) => e.key === "Enter" && (onChange("rename", c.name, renaming.value), setRenaming(null))}
+                    style={{
+                      flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 8,
+                      padding: "7px 10px", color: P.cream, fontSize: 14, fontFamily: "inherit",
+                    }} />
+                  <button onClick={() => { onChange("rename", c.name, renaming.value); setRenaming(null); }}
+                    style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+                    <Ico d={ICONS.check} color={P.brass} size={17} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span style={{ flex: 1, fontSize: 14.5 }}>
+                    {c.name}
+                    {(counts[c.name] || 0) > 0 && (
+                      <span style={{ color: P.mutedDeep, fontSize: 12, marginLeft: 6 }}>{counts[c.name]}</span>
+                    )}
+                  </span>
+                  <button onClick={() => onChange("move", c.name, -1)} disabled={i === 0}
+                    style={{ background: "none", border: "none", cursor: i === 0 ? "default" : "pointer", padding: 4, opacity: i === 0 ? 0.25 : 1 }}
+                    aria-label={`Move ${c.name} up`}>
+                    <Ico d={ICONS.up} color={P.muted} size={15} />
+                  </button>
+                  <button onClick={() => onChange("move", c.name, 1)} disabled={i === cats.length - 1}
+                    style={{ background: "none", border: "none", cursor: i === cats.length - 1 ? "default" : "pointer", padding: 4, opacity: i === cats.length - 1 ? 0.25 : 1 }}
+                    aria-label={`Move ${c.name} down`}>
+                    <Ico d={ICONS.down} color={P.muted} size={15} />
+                  </button>
+                  <button onClick={() => setRenaming({ from: c.name, value: c.name })}
+                    style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }} aria-label={`Rename ${c.name}`}>
+                    <Ico d={ICONS.pencil} color={P.muted} size={16} />
+                  </button>
+                  <button onClick={() => askDelete(c.name)}
+                    style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }} aria-label={`Delete ${c.name}`}>
+                    <Ico d={ICONS.trash} color={P.danger} size={16} />
+                  </button>
+                </>
+              )}
+            </div>
+            {deleting === c.name && (
+              <div style={{
+                margin: "0 0 10px", padding: 12, borderRadius: 10,
+                background: P.surfaceHi, border: `1px solid ${P.border}`,
+              }}>
+                <p style={{ margin: "0 0 9px", fontSize: 13, color: P.muted, lineHeight: 1.5 }}>
+                  {counts[c.name]} clip{counts[c.name] === 1 ? "" : "s"} shelved under “{c.name}” — where should they go?
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {allCategoryNames(cats).filter((n) => n !== c.name).map((n) => (
+                    <button key={n} onClick={() => { onChange("deleteTo", c.name, n); setDeleting(null); }}
+                      style={{
+                        background: `${categoryColor(cats, n)}22`, border: `1px solid ${categoryColor(cats, n)}`,
+                        color: categoryColor(cats, n), borderRadius: 999, padding: "6px 13px",
+                        fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+                      }}>{n}</button>
+                  ))}
+                  <button onClick={() => setDeleting(null)} style={{
+                    background: "none", border: `1px solid ${P.border}`, color: P.muted,
+                    borderRadius: 999, padding: "6px 13px", fontSize: 12.5, cursor: "pointer", fontFamily: "inherit",
+                  }}>Cancel</button>
+                </div>
+              </div>
             )}
           </div>
         ))}
@@ -659,7 +710,7 @@ function ClipCard({ clip, cats, onOpen, onDelete, onRecat }) {
 const WATCH_DWELL_MS =
   (typeof window !== "undefined" && window.__MUTO_DWELL_MS) || 8000;
 
-function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onClose }) {
+function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onManage, onClose }) {
   const [active, setActive] = useState(startIndex);
   const [pickerFor, setPickerFor] = useState(null);
   const containerRef = useRef(null);
@@ -740,7 +791,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onC
                 <div style={{ textAlign: "center", color: P.muted, padding: 30, fontFamily: SANS }}>
                   <FlipCards size={72} />
                   <p style={{ fontSize: 14, lineHeight: 1.6, maxWidth: 260, margin: "14px auto 0" }}>
-                    This TikTok link never resolved to a playable id.
+                    This TikTok link never resolved to a playable id. Signed-in shelves repair these automatically.
                   </p>
                   <a href={clip.url} target="_blank" rel="noreferrer" style={{
                     color: P.brass, fontSize: 14, display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10,
@@ -804,7 +855,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onC
       {pickerFor && (
         <CategoryPickerSheet cats={cats} current={effectiveCategory(cats, current)}
           onPick={(name) => { onRecat(pickerFor, name); setPickerFor(null); }}
-          onManage={() => {}} onClose={() => setPickerFor(null)} />
+          onManage={() => { setPickerFor(null); onManage(); }} onClose={() => setPickerFor(null)} />
       )}
     </div>
   );
@@ -984,19 +1035,59 @@ export default function App() {
     setClips((cl) => cl.map((c) => (c.id === id && !c.watchedAt ? { ...c, watchedAt: new Date().toISOString() } : c)));
   }, []);
 
+  // — short-link repair —
+  // TikTok share links saved without a playable id (tiktok.com/t/…, vm.…)
+  // get one repair attempt per app run: the mu_resolve RPC follows the
+  // redirect server-side, then metadata is refetched for the canonical URL.
+  // Signed-out, RPC-not-installed, or resolve failure all leave the clip
+  // exactly as honest as it was.
+  const resolveTried = useRef(new Set());
+  useEffect(() => {
+    if (!loaded || !session || !syncConfigured) return;
+    const stuck = clips
+      .filter((c) => c.platform === "tiktok" && !c.videoId && !resolveTried.current.has(c.id))
+      .slice(0, 10);
+    if (!stuck.length) return;
+    stuck.forEach((c) => resolveTried.current.add(c.id));
+    (async () => {
+      for (const clip of stuck) {
+        const resolved = await resolveShortLink(clip.url);
+        const hit = resolved ? parseClipUrl(resolved) : null;
+        if (!hit || !hit.videoId) continue;
+        let meta = { title: null, creator: null, thumb: fallbackThumb(hit), videoId: hit.videoId, unavailable: false };
+        try { meta = await fetchClipMeta(hit); } catch { /* canonical id alone already fixes playback */ }
+        setClips((cl) => cl.map((c) => (c.id === clip.id ? {
+          ...c, url: hit.url, videoId: hit.videoId,
+          title: meta.title || c.title, creator: meta.creator || c.creator,
+          thumb: meta.thumb || c.thumb, unavailable: !!meta.unavailable,
+        } : c)));
+      }
+    })();
+  }, [clips, loaded, session]);
+
   const changeCats = (op, a, b) => {
     if (op === "add") setCats((c) => addCategory(c, a, b));
+    if (op === "move") setCats((c) => moveCategory(c, a, b));
     if (op === "rename") {
       const res = renameCategory(cats, clips, a, b);
       setCats(res.cats); setClips(res.clips);
       if (filter === a) setFilter(res.cats.some((c) => c.name === b.trim()) ? b.trim() : "All");
     }
-    if (op === "delete") {
-      const res = deleteCategory(cats, clips, a);
+    if (op === "deleteTo") {
+      const res = deleteCategoryTo(cats, clips, a, b);
       setCats(res.cats); setClips(res.clips);
       if (filter === a) setFilter("All");
     }
   };
+
+  const catCounts = useMemo(() => {
+    const m = {};
+    for (const c of clips) {
+      const name = effectiveCategory(cats, c);
+      m[name] = (m[name] || 0) + 1;
+    }
+    return m;
+  }, [clips, cats]);
 
   // — filtering —
   const filtered = useMemo(() => {
@@ -1099,6 +1190,12 @@ export default function App() {
         )}
         <span style={{ width: 1, background: P.border, margin: "4px 3px", flexShrink: 0 }} />
         {chip("Unwatched", unwatchedOnly, null, () => setUnwatchedOnly(!unwatchedOnly))}
+        <button onClick={() => setManagingCats(true)} aria-label="Edit categories" style={{
+          background: "transparent", border: `1px solid ${P.border}`, borderRadius: 999,
+          padding: "7px 11px", cursor: "pointer", flexShrink: 0, display: "flex", alignItems: "center",
+        }}>
+          <Ico d={ICONS.pencil} color={P.muted} size={13} />
+        </button>
       </div>
 
       {/* Shelf */}
@@ -1174,11 +1271,12 @@ export default function App() {
           onManage={() => { setPickerFor(null); setManagingCats(true); }}
           onClose={() => setPickerFor(null)} />
       )}
-      {managingCats && <CategoryManager cats={cats} onChange={changeCats} onClose={() => setManagingCats(false)} />}
+      {managingCats && <CategoryManager cats={cats} counts={catCounts} onChange={changeCats} onClose={() => setManagingCats(false)} />}
       {swipe && swipeClips.length > 0 && (
         <SwipePager clips={swipeClips} cats={cats}
           startIndex={Math.min(swipe.startIndex, swipeClips.length - 1)}
           onWatched={markWatched} onDelete={removeClip} onRecat={recatClip}
+          onManage={() => setManagingCats(true)}
           onClose={() => setSwipe(null)} />
       )}
       {showAccount && session && (

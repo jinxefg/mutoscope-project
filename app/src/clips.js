@@ -40,13 +40,16 @@ export function parseClipUrl(raw) {
   }
 
   // — TikTok —
+  // Photo/carousel posts share the video id space: player/v1 renders them
+  // inline and oEmbed answers for them when asked in /video/ clothing
+  // (verified live 2026-07-10 — asking about /photo/ itself gets a 400).
   if (host === "tiktok.com" || host === "m.tiktok.com") {
-    const video = path.match(/^\/@[^/]+\/video\/(\d+)/);
-    if (video) {
+    const post = path.match(/^\/@[^/]+\/(?:video|photo)\/(\d+)/);
+    if (post) {
       return {
         platform: "tiktok",
-        videoId: video[1],
-        url: `https://www.tiktok.com${path.match(/^\/@[^/]+\/video\/\d+/)[0]}`,
+        videoId: post[1],
+        url: `https://www.tiktok.com${path.match(/^\/@[^/]+\/(?:video|photo)\/\d+/)[0]}`,
       };
     }
     const short = path.match(/^\/t\/([A-Za-z0-9]+)/);
@@ -125,6 +128,13 @@ export function tiktokIdFromHtml(html) {
   return m ? m[1] : null;
 }
 
+// TikTok's oEmbed only answers for /video/ URLs — photo posts must be asked
+// about in /video/ clothing (same id space, verified live 2026-07-10).
+export function oembedProbeUrl(parsed) {
+  if (parsed.platform === "tiktok") return parsed.url.replace("/photo/", "/video/");
+  return parsed.url;
+}
+
 // — metadata —
 // noembed.com first (adds CORS to both providers' oEmbed), then TikTok's own
 // endpoint (it sends CORS headers), then the keyless YouTube thumbnail. A
@@ -145,9 +155,10 @@ export async function fetchClipMeta(parsed, fetchFn = fetch) {
     return res.json();
   };
 
+  const probeUrl = oembedProbeUrl(parsed);
   let data = null;
   try {
-    data = await tryJson(`https://noembed.com/embed?url=${encodeURIComponent(parsed.url)}`);
+    data = await tryJson(`https://noembed.com/embed?url=${encodeURIComponent(probeUrl)}`);
     if (data && data.error) {
       // noembed passes provider errors through — usually a dead/private video
       if (/not found|unavailable|private|removed/i.test(data.error)) out.unavailable = true;
@@ -159,7 +170,7 @@ export async function fetchClipMeta(parsed, fetchFn = fetch) {
 
   if (!data && parsed.platform === "tiktok") {
     try {
-      data = await tryJson(`https://www.tiktok.com/oembed?url=${encodeURIComponent(parsed.url)}`);
+      data = await tryJson(`https://www.tiktok.com/oembed?url=${encodeURIComponent(probeUrl)}`);
     } catch {
       data = null;
     }

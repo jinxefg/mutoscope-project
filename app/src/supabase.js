@@ -22,6 +22,23 @@ export const supabase = syncConfigured
     })
   : null;
 
+// Server-side short-link resolve (mu_resolve in schema.sql): TikTok share
+// links (/t/…, vm.…) redirect to the canonical post URL, but browsers can't
+// read a cross-origin redirect and TikTok's oEmbed 400s on the short form —
+// only a server hop can follow it. Returns the resolved URL string, or null
+// when the RPC isn't installed / errors / we're signed out (the app then
+// keeps the honest "Open on TikTok" fallback it has today).
+export async function resolveShortLink(shortUrl) {
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase.rpc("mu_resolve", { short_url: shortUrl });
+    if (error || typeof data !== "string" || !data || data === shortUrl) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 // Raw Supabase auth errors are hostile ("email rate limit exceeded") —
 // translate the ones people actually hit.
 export function friendlyAuthError(error) {

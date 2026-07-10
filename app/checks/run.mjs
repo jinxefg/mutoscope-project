@@ -25,8 +25,14 @@ const clips = await import(join(APP, "src/clips.js"));
   ok("m.youtube url", p("https://m.youtube.com/shorts/dQw4w9WgXcQ")?.videoId === "dQw4w9WgXcQ");
   const tt = p("https://www.tiktok.com/@zachking/video/6768504823336815877");
   ok("tiktok video url", tt?.platform === "tiktok" && tt?.videoId === "6768504823336815877");
+  const ph = p("https://www.tiktok.com/@hollowtales13/photo/7642051900778548510?_r=1&_t=xyz");
+  ok("tiktok photo post parses (same id space)", ph?.videoId === "7642051900778548510" && ph?.url.endsWith("/photo/7642051900778548510"));
+  ok("photo posts probe oEmbed in /video/ clothing", clips.oembedProbeUrl(ph).endsWith("/video/7642051900778548510"));
+  ok("video urls probe unchanged", clips.oembedProbeUrl(tt) === tt.url);
   ok("tiktok short link → null id", p("https://vm.tiktok.com/ZMabc123/")?.videoId === null);
   ok("tiktok /t/ link", p("https://www.tiktok.com/t/ZTabc123/")?.platform === "tiktok");
+  ok("resolved redirect reparses to a playable clip",
+    p("https://www.tiktok.com/@hollowtales13/photo/7642051900778548510?_r=1&_t=ZT-97u")?.videoId === "7642051900778548510");
   ok("garbage rejected", p("https://example.com/watch?v=nope") === null && p("not a url") === null);
   ok("instagram rejected (parked)", p("https://www.instagram.com/reel/xyz/") === null);
   ok("find url in share text", clips.findClipUrl("check this https://youtu.be/dQw4w9WgXcQ !")?.videoId === "dQw4w9WgXcQ");
@@ -71,7 +77,15 @@ const cat = await import(join(APP, "src/categories.js"));
   ok("rename cascades to clips", r.cats.some((c) => c.name === "Comedy") && r.clips[0].category === "Comedy");
   const d = cat.deleteCategory(cats, clipsArr, "Recipes");
   ok("delete sends clips to Other", !d.cats.some((c) => c.name === "Recipes") && d.clips[1].category === cat.OTHER);
+  const d2 = cat.deleteCategoryTo(cats, clipsArr, "Recipes", "Funny");
+  ok("delete can send clips to a chosen category", !d2.cats.some((c) => c.name === "Recipes") && d2.clips[1].category === "Funny");
+  const d3 = cat.deleteCategoryTo(cats, clipsArr, "Recipes", "Ghost");
+  ok("bogus destination falls back to Other", d3.clips[1].category === cat.OTHER);
   ok("Other is fixed", cat.deleteCategory(cats, clipsArr, "Other").cats.length === cats.length);
+  const mv = cat.moveCategory(cats, "Recipes", -1);
+  ok("move up swaps neighbors", mv[0].name === "Recipes" && mv[1].name === "Funny");
+  ok("move past the edge is a no-op", cat.moveCategory(cats, "Funny", -1) === cats
+    && cat.moveCategory(cats, cats[cats.length - 1].name, 1) === cats);
   ok("dupes/Other rejected as new names", !cat.isValidNewName(cats, "funny") && !cat.isValidNewName(cats, "other"));
   ok("orphan category renders as Other", cat.effectiveCategory(cats, { category: "Ghost" }) === cat.OTHER);
 }
@@ -82,11 +96,13 @@ const distDir = join(APP, "dist", "assets");
 const bundleFile = readdirSync(distDir).find((f) => f.endsWith(".js"));
 const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 // (bare "supabase.co" appears inside the library itself — a real baked key
-// would be a project subdomain or a JWT)
-ok("no Supabase keys baked in", !/[a-z0-9]{15,}\.supabase\.co/.test(bundle) && !/eyJ[A-Za-z0-9_-]{20,}/.test(bundle));
+// would be a project subdomain or a publishable/JWT key)
+const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
+console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
+ok("build stamp present", bundle.includes("mutoscope build 2"));
 
-async function boot({ search = "", preload = null } = {}) {
+async function boot({ search = "", preload = null, skipLogin = true } = {}) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
     url: "https://jinxefg.github.io/mutoscope/" + search,
     runScripts: "outside-only", pretendToBeVisual: true,
@@ -98,6 +114,9 @@ async function boot({ search = "", preload = null } = {}) {
   window.indexedDB = undefined; // force the localStorage fallback path
   window.fetch = async () => ({ ok: false, status: 599, json: async () => ({}) });
   window.navigator.clipboard || Object.defineProperty(window.navigator, "clipboard", { value: { readText: async () => "" } });
+  // A keyed bundle boots to the sign-in screen — the shelf flows below all
+  // test the skipped-login path (the Read Later harness pattern).
+  if (keysBaked && skipLogin) window.localStorage.setItem("mu_skip_login", "1");
   if (preload) for (const [k, v] of Object.entries(preload)) window.localStorage.setItem(k, v);
   window.eval(bundle);
   await new Promise((r) => setTimeout(r, 120));
@@ -108,6 +127,20 @@ async function boot({ search = "", preload = null } = {}) {
   const { doc } = await boot();
   ok("boots to the empty reel", doc.body.textContent.includes("The reel is empty"));
   ok("marquee renders", doc.body.textContent.includes("Mutoscope"));
+}
+
+if (keysBaked) {
+  // Fresh boot, no skip flag: the sign-in screen owns the door, and the
+  // skip link opens the local-only shelf.
+  const { doc } = await boot({ skipLogin: false });
+  ok("keyed build boots to sign-in", doc.body.textContent.includes("login link"));
+  const skip = [...doc.querySelectorAll("button")].find((b) => b.textContent.includes("Skip for now"));
+  ok("skip link offered", !!skip);
+  skip.click();
+  await new Promise((r) => setTimeout(r, 80));
+  ok("skip lands on the local shelf", doc.body.textContent.includes("The reel is empty"));
+} else {
+  const { doc } = await boot({ skipLogin: false });
   ok("no auth screen without keys", !doc.body.textContent.includes("login link"));
 }
 
@@ -189,5 +222,50 @@ async function boot({ search = "", preload = null } = {}) {
   ok("shelf shows the new clip", doc.body.textContent.includes("Stubbed Short"));
 }
 
+{
+  // Manage Categories: reachable from the filter bar, reorders, and delete
+  // asks where the orphaned clips go.
+  const seed = JSON.stringify([
+    { id: "a", url: "https://www.youtube.com/shorts/aaaaaaaaa", platform: "youtube", videoId: "aaaaaaaaa", title: "First", creator: "c1", thumb: null, category: "Funny", savedAt: "2026-07-09T00:00:00Z", watchedAt: null },
+    { id: "b", url: "https://www.tiktok.com/@u/video/123", platform: "tiktok", videoId: "123", title: "Second", creator: "c2", thumb: null, category: "Recipes", savedAt: "2026-07-08T00:00:00Z", watchedAt: null },
+  ]);
+  const { doc, window } = await boot({ preload: { mu_clips: seed } });
+  const find = (label) => [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === label);
+  const tick = () => new Promise((r) => setTimeout(r, 80));
+
+  find("Edit categories").click();
+  await tick();
+  ok("manager opens from the filter bar", doc.body.textContent.includes("Edit categories"));
+
+  find("Move Recipes up").click();
+  await tick();
+  let cats = JSON.parse(window.localStorage.getItem("mu_categories"));
+  ok("reorder persists (Recipes now first)", cats[0].name === "Recipes" && cats[1].name === "Funny");
+  ok("chip row follows the custom order", (() => {
+    const texts = [...doc.querySelectorAll("button")].map((b) => b.textContent.trim());
+    return texts.indexOf("Recipes") < texts.indexOf("Funny");
+  })());
+
+  find("Delete Recipes").click();
+  await tick();
+  ok("occupied delete asks for a destination", doc.body.textContent.includes("where should they go?"));
+  ok("clip untouched while it asks", JSON.parse(window.localStorage.getItem("mu_clips")).find((c) => c.id === "b").category === "Recipes");
+  // Two "Funny" buttons exist now (filter chip + destination chip); the
+  // manager overlay renders after the shelf, so the destination chip is last.
+  const dest = [...doc.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Funny").pop();
+  dest.click();
+  await tick();
+  cats = JSON.parse(window.localStorage.getItem("mu_categories"));
+  const movedClip = JSON.parse(window.localStorage.getItem("mu_clips")).find((c) => c.id === "b");
+  ok("delete moves clips to the chosen category", !cats.some((c) => c.name === "Recipes") && movedClip.category === "Funny");
+
+  find("Delete Workout").click();
+  await tick();
+  cats = JSON.parse(window.localStorage.getItem("mu_categories"));
+  ok("empty category deletes without asking", !cats.some((c) => c.name === "Workout") && !doc.body.textContent.includes("where should they go?"));
+}
+
 console.log(`\n${passed}/${passed + failed} checks passed`);
-if (failed) process.exit(1);
+// Explicit exit either way: a keyed bundle's supabase client leaves
+// auth-refresh timers alive in the jsdom windows, and node would hang.
+process.exit(failed ? 1 : 0);

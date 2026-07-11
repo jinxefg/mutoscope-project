@@ -16,10 +16,12 @@ clean, untouched players.
 - `app/` — the React + Vite PWA
   - `src/clips.js` — link parsing, embed URLs, oEmbed metadata
   - `src/categories.js` — one-bucket-per-clip category model
+  - `src/friends.js` — usernames, friend requests, clip sharing (client half)
   - `src/storage.js` — IndexedDB (localStorage fallback)
   - `src/sync.js` — Supabase sync engine (fingerprint diffs, tombstones, LWW)
   - `src/supabase.js` — env-gated client; without keys the app is local-only
   - `supabase/schema.sql` — sync table + Shortcut save endpoint
+  - `supabase/friends.sql` — the friends system (one idempotent paste)
   - `supabase/SETUP.md` — the 10-minute Supabase walkthrough
 
 ## Run it
@@ -43,3 +45,7 @@ home screen.
 - **Links, not videos** (ToS) — dead clips are shown honestly, never hidden.
 - **Instagram parked** — Meta walls off logged-out embeds; the data model keeps
   a `platform` field so adding it later is additive.
+- **Sharing is fire-and-forget, friends-only** (build 5) — claim a handle,
+  friend someone by theirs, drop a clip (steps attached) into their inbox; it
+  waits in their "Shared with you" strip until they save or dismiss it. No
+  feeds, no following — that would be a different app.

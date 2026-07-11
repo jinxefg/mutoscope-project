@@ -239,3 +239,9 @@ $$;
 
 grant execute on function public.mu_meta(text) to authenticated;
 revoke execute on function public.mu_meta(text) from anon;
+
+-- ── Friends & sharing ────────────────────────────────────────────────────────
+-- Usernames, friend requests, and clip sharing live in their own paste:
+-- friends.sql (this directory) — self-contained and idempotent, same as the
+-- blocks above. The app also carries it verbatim behind the Friends sheet's
+-- "Copy the SQL" button, so setup never requires the repo.

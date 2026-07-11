@@ -11,6 +11,11 @@ import {
 import { loadClips, saveClips, loadCategories, saveCategories, loadKV, saveKV } from "./storage.js";
 import { supabase, syncConfigured, friendlyAuthError, resolveShortLink } from "./supabase.js";
 import { fetchVideoNotes, sendToReadLater } from "./handoff.js";
+import {
+  HANDLE_RULE, fetchSocial, claimUsername, sendFriendRequest, respondFriend,
+  shareClip, fetchShares, clearShare, clipFromShare,
+} from "./friends.js";
+import FRIENDS_SQL from "../supabase/friends.sql?raw";
 import { createSyncEngine } from "./sync.js";
 
 // ── Retro-marquee palette — deep teal ink, popcorn gold, technicolor pops.
@@ -53,6 +58,8 @@ const ICONS = {
   up: "M12 19V5M5 12l7-7 7 7",
   down: "M12 5v14M5 12l7 7 7-7",
   notes: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
+  people: "M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-3.9 3.1-6 7-6s7 2.1 7 6M16.5 3.6a4 4 0 010 6.8M22 21c0-3-1.6-4.8-4.2-5.6",
+  send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
 };
 function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
   return (
@@ -355,6 +362,379 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
         <p style={{ color: P.mutedDeep, fontSize: 12, margin: "13px 0 0", lineHeight: 1.5 }}>
           Signing out keeps your clips on this device — they just stop syncing until you sign back in.
         </p>
+      </div>
+    </div>
+  );
+}
+
+// ── Friends sheet ────────────────────────────────────────────────────────────
+// Claim a handle, add friends by theirs, act on requests. Sharing is
+// fire-and-forget into a friend's inbox — no feeds, no following — and the
+// friends-only privacy default is enforced in the RPCs; this sheet is just
+// the door. Every state is honest: the SQL paste not run yet (with the SQL
+// itself one Copy away), no handle claimed, nothing pending.
+const REQUEST_COPY = {
+  sent: { ok: true, text: "Request sent — it'll wait in their Friends sheet." },
+  accepted: { ok: true, text: "You're friends — they'd already asked you." },
+  already: { ok: true, text: "Already friends." },
+  pending: { ok: false, text: "Your request is already waiting on them." },
+  "not-found": { ok: false, text: "No one goes by that handle." },
+  self: { ok: false, text: "That's you." },
+  "no-username": { ok: false, text: "Claim your own handle first." },
+  "you-blocked": { ok: false, text: "You blocked them — unblock below to reconnect." },
+  invalid: { ok: false, text: HANDLE_RULE },
+  "not-installed": { ok: false, text: "Friends isn't installed yet — see above." },
+  "signed-out": { ok: false, text: "Sign in first." },
+  taken: { ok: false, text: "That handle is taken — try another." },
+  error: { ok: false, text: "Something went wrong — try again." },
+};
+
+function FriendsSheet({ social, onClaim, onRequest, onRespond, onClose }) {
+  const [handle, setHandle] = useState("");
+  const [addName, setAddName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null); // {ok, text}
+  const [removing, setRemoving] = useState(null); // friend id awaiting confirm
+  const [sqlCopied, setSqlCopied] = useState(false);
+
+  const say = (status) => setMsg(REQUEST_COPY[status] || REQUEST_COPY.error);
+
+  const claim = async () => {
+    setBusy(true); setMsg(null);
+    const r = await onClaim(handle);
+    setBusy(false);
+    if (r.status === "ok") { setHandle(""); setMsg({ ok: true, text: `You're @${r.username} — friends find you by it.` }); }
+    else say(r.status);
+  };
+  const request = async () => {
+    setBusy(true); setMsg(null);
+    const r = await onRequest(addName);
+    setBusy(false);
+    if (r.status === "sent" || r.status === "accepted") setAddName("");
+    say(r.status);
+  };
+  const act = async (id, verdict) => {
+    setBusy(true); setMsg(null);
+    await onRespond(id, verdict);
+    setBusy(false);
+    setRemoving(null);
+  };
+  const copySql = async () => {
+    try {
+      await navigator.clipboard.writeText(FRIENDS_SQL);
+      setSqlCopied(true);
+      setTimeout(() => setSqlCopied(false), 1600);
+    } catch { /* ignore */ }
+  };
+
+  const inp = {
+    flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 10,
+    padding: "11px 12px", color: P.cream, fontSize: 14, fontFamily: "inherit", minWidth: 0,
+  };
+  const goBtn = (disabled) => ({
+    background: disabled ? P.border : P.brass, color: disabled ? P.muted : P.bg,
+    border: "none", borderRadius: 10, padding: "0 16px", fontWeight: 700,
+    fontSize: 13.5, cursor: disabled ? "default" : "pointer", fontFamily: "inherit",
+  });
+  const tinyBtn = (color, filled) => ({
+    background: filled ? color : "transparent", border: `1px solid ${color}`,
+    color: filled ? P.bg : color, borderRadius: 999, padding: "5px 12px",
+    fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flexShrink: 0,
+  });
+  const section = (label) => (
+    <p style={{ margin: "16px 0 4px", color: P.mutedDeep, fontSize: 11.5, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>{label}</p>
+  );
+  const personRow = (p, actions) => (
+    <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 7, padding: "8px 0", borderBottom: `1px solid ${P.border}` }}>
+      <span style={{ flex: 1, fontSize: 14.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>@{p.username}</span>
+      {actions}
+    </div>
+  );
+
+  const ready = social && social.status === "ok";
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 125,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end", fontFamily: SANS,
+    }} onClick={onClose}>
+      <div style={{
+        background: P.surface, borderRadius: "22px 22px 0 0", borderTop: `1px solid ${P.border}`,
+        padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, maxHeight: "82dvh", overflowY: "auto",
+      }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 18px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <span style={{ fontWeight: 700, fontSize: 17, fontFamily: SERIF, color: P.brass }}>Friends</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        {!social && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, color: P.muted, fontSize: 13.5, padding: "14px 0" }}>
+            <Spin color={P.brass} /> Checking the projector room…
+          </div>
+        )}
+
+        {social && social.status === "not-installed" && (
+          <div style={{ padding: 14, borderRadius: 12, border: `1px dashed ${P.border}` }}>
+            <p style={{ margin: 0, color: P.cream, fontSize: 13.5, lineHeight: 1.6 }}>
+              Friends isn&apos;t installed yet — it&apos;s one SQL paste
+              (<code style={{ color: P.brass }}>supabase/friends.sql</code>, self-contained and safe to re-run).
+            </p>
+            <p style={{ margin: "8px 0 12px", color: P.muted, fontSize: 12.5, lineHeight: 1.6 }}>
+              Copy it here, then: Supabase → SQL Editor → New query → paste → Run.
+            </p>
+            <button onClick={copySql} style={{
+              width: "100%", padding: "12px 0", borderRadius: 12, cursor: "pointer",
+              background: P.brassSoft, color: P.brass, border: `1px solid ${P.brass}55`,
+              fontWeight: 700, fontSize: 13.5, fontFamily: "inherit",
+            }}>{sqlCopied ? "Copied ✓" : "Copy the SQL"}</button>
+          </div>
+        )}
+
+        {social && social.status === "error" && (
+          <p style={{ color: P.danger, fontSize: 13, margin: "8px 0", lineHeight: 1.6 }}>
+            Couldn&apos;t load your friends{social.error ? ` — ${social.error}` : ""}. Close and reopen to retry.
+          </p>
+        )}
+
+        {ready && !social.username && (
+          <>
+            <p style={{ margin: "0 0 10px", color: P.muted, fontSize: 13.5, lineHeight: 1.6 }}>
+              Pick a handle — it&apos;s how friends find you. {HANDLE_RULE}
+            </p>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input value={handle} placeholder="your_handle" maxLength={20} autoCapitalize="none"
+                onChange={(e) => setHandle(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && !busy && claim()}
+                style={inp} />
+              <button onClick={claim} disabled={busy || !handle.trim()} style={goBtn(busy || !handle.trim())}>
+                {busy ? "…" : "Claim it"}
+              </button>
+            </div>
+          </>
+        )}
+
+        {ready && social.username && (
+          <>
+            <p style={{ margin: "0 0 2px", fontSize: 14.5 }}>
+              You&apos;re <span style={{ color: P.brass, fontWeight: 700 }}>@{social.username}</span>
+              <span style={{ color: P.mutedDeep, fontSize: 12.5 }}> — friends add you by it.</span>
+            </p>
+
+            {section("Add a friend")}
+            <div style={{ display: "flex", gap: 8 }}>
+              <input value={addName} placeholder="their_handle" maxLength={20} autoCapitalize="none"
+                onChange={(e) => setAddName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && !busy && request()}
+                style={inp} />
+              <button onClick={request} disabled={busy || !addName.trim()} style={goBtn(busy || !addName.trim())}>
+                {busy ? "…" : "Ask"}
+              </button>
+            </div>
+
+            {social.incoming.length > 0 && (
+              <>
+                {section("Waiting on you")}
+                {social.incoming.map((p) => personRow(p, (
+                  <>
+                    <button onClick={() => act(p.id, "accept")} style={tinyBtn(P.brass, true)}>Accept</button>
+                    <button onClick={() => act(p.id, "decline")} style={tinyBtn(P.muted)}>Decline</button>
+                    <button onClick={() => act(p.id, "block")} style={tinyBtn(P.danger)}>Block</button>
+                  </>
+                )))}
+              </>
+            )}
+
+            {social.outgoing.length > 0 && (
+              <>
+                {section("Asked, not answered yet")}
+                {social.outgoing.map((p) => personRow(p, (
+                  <button onClick={() => act(p.id, "cancel")} style={tinyBtn(P.muted)}>Cancel</button>
+                )))}
+              </>
+            )}
+
+            {section(`Friends${social.friends.length ? ` · ${social.friends.length}` : ""}`)}
+            {social.friends.length === 0 && (
+              <p style={{ margin: "6px 0 0", color: P.muted, fontSize: 13, lineHeight: 1.6 }}>
+                No friends yet — ask one by handle above, and clips you share land straight on each other&apos;s shelves.
+              </p>
+            )}
+            {social.friends.map((p) => personRow(p, removing === p.id ? (
+              <>
+                <button onClick={() => act(p.id, "unfriend")} style={tinyBtn(P.danger, true)}>Remove</button>
+                <button onClick={() => setRemoving(null)} style={tinyBtn(P.muted)}>Keep</button>
+              </>
+            ) : (
+              <button onClick={() => setRemoving(p.id)} aria-label={`Remove @${p.username}`}
+                style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+                <Ico d={ICONS.x} color={P.mutedDeep} size={14} />
+              </button>
+            )))}
+
+            {social.blocked.length > 0 && (
+              <>
+                {section("Blocked")}
+                {social.blocked.map((p) => personRow(p, (
+                  <button onClick={() => act(p.id, "unblock")} style={tinyBtn(P.muted)}>Unblock</button>
+                )))}
+              </>
+            )}
+          </>
+        )}
+
+        {msg && <p style={{ color: msg.ok ? P.brass : P.danger, fontSize: 13, margin: "12px 0 0", lineHeight: 1.5 }}>{msg.text}</p>}
+      </div>
+    </div>
+  );
+}
+
+// ── Share sheet — send one clip to one friend ────────────────────────────────
+function ShareSheet({ clip, social, onSend, onOpenFriends, onClose }) {
+  const [friendId, setFriendId] = useState(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null); // {ok, text}
+
+  const ready = social && social.status === "ok";
+  const friends = ready ? social.friends : [];
+  const picked = friends.find((f) => f.id === friendId) || null;
+
+  const send = async () => {
+    if (!picked) return;
+    setBusy(true); setResult(null);
+    const r = await onSend(picked.id, note);
+    setBusy(false);
+    if (r.status === "ok") setResult({ ok: true, text: `Sent — it's waiting on @${picked.username}'s shelf.` });
+    else if (r.status === "not-friends") setResult({ ok: false, text: "You two aren't friends anymore." });
+    else if (r.status === "mailbox-full") setResult({ ok: false, text: "Their inbox is full of your clips — let them catch up first." });
+    else if (r.status === "not-installed") setResult({ ok: false, text: "Friends isn't installed yet — open the Friends sheet for the one-paste setup." });
+    else setResult({ ok: false, text: "Couldn't send it — try again in a moment." });
+  };
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.78)", zIndex: 148,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end", fontFamily: SANS,
+    }} onClick={onClose}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
+        onClick={(e) => e.stopPropagation()}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <span style={{ fontWeight: 700, fontSize: 17, fontFamily: SERIF, color: P.brass }}>Send to a friend</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+        <p style={{ margin: "0 0 14px", color: P.muted, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {clip.creator ? `${clip.creator} · ` : ""}{clip.title}
+        </p>
+
+        {!ready || friends.length === 0 ? (
+          <>
+            <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "6px 0 14px" }}>
+              {social && social.status === "not-installed"
+                ? "Friends isn't installed yet — it's one SQL paste, and the Friends sheet has it ready to copy."
+                : "No friends on the reel yet — add one by their handle and this clip is one tap from their shelf."}
+            </p>
+            <button onClick={onOpenFriends} style={{
+              width: "100%", padding: "13px 0", borderRadius: 12, border: "none",
+              background: P.brass, color: P.bg, fontWeight: 700, fontSize: 14,
+              cursor: "pointer", fontFamily: "inherit",
+            }}>Open Friends</button>
+          </>
+        ) : result && result.ok ? (
+          <p style={{ color: P.brass, fontSize: 14, margin: "10px 0 0", lineHeight: 1.6 }}>{result.text}</p>
+        ) : (
+          <>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {friends.map((f) => {
+                const active = friendId === f.id;
+                return (
+                  <button key={f.id} onClick={() => setFriendId(active ? null : f.id)} style={{
+                    background: active ? P.brass : P.brassSoft, border: `1px solid ${P.brass}${active ? "" : "55"}`,
+                    color: active ? P.bg : P.brass, borderRadius: 999, padding: "8px 16px",
+                    fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+                  }}>@{f.username}</button>
+                );
+              })}
+            </div>
+            <input value={note} placeholder="Say something with it (optional)" maxLength={500}
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !busy && picked && send()}
+              style={{
+                width: "100%", boxSizing: "border-box", marginTop: 12,
+                background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 10,
+                padding: "11px 12px", color: P.cream, fontSize: 14, fontFamily: "inherit",
+              }} />
+            <button onClick={send} disabled={busy || !picked} style={{
+              marginTop: 12, width: "100%", padding: "14px 0", borderRadius: 12, border: "none",
+              background: busy || !picked ? P.border : P.brass, color: busy || !picked ? P.muted : P.bg,
+              fontWeight: 700, fontSize: 15, cursor: busy || !picked ? "default" : "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center", gap: 8, fontFamily: "inherit",
+            }}>
+              {busy ? <><Spin /> Sending…</> : picked ? `Send to @${picked.username}` : "Pick a friend"}
+            </button>
+            {result && !result.ok && <p style={{ color: P.danger, fontSize: 13, margin: "10px 0 0" }}>{result.text}</p>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Shared-with-you strip — the incoming clip inbox ──────────────────────────
+// Fire-and-forget landing pad: each card is a clip a friend dropped off. Save
+// files it on your shelf (with their steps attached); dismiss lets it go.
+// Either way the row leaves the server — nothing lingers.
+function ShareCard({ share, onSave, onDismiss }) {
+  const c = share.clip || {};
+  return (
+    <div style={{
+      background: P.surface, border: `1px solid ${P.brass}44`, borderRadius: 14,
+      padding: 10, width: 232, flexShrink: 0, display: "flex", flexDirection: "column", gap: 8,
+    }}>
+      <div style={{ display: "flex", gap: 10 }}>
+        {c.thumb ? (
+          <img src={c.thumb} alt="" loading="lazy"
+            style={{ width: 56, height: 56, borderRadius: 9, objectFit: "cover", flexShrink: 0, background: P.surfaceHi }} />
+        ) : (
+          <span style={{
+            width: 56, height: 56, borderRadius: 9, background: P.surfaceHi, flexShrink: 0,
+            display: "flex", alignItems: "center", justifyContent: "center",
+          }}>
+            <FlipCards size={40} />
+          </span>
+        )}
+        <span style={{ minWidth: 0 }}>
+          <span style={{
+            display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
+            fontSize: 12.5, fontWeight: 600, lineHeight: 1.35, color: P.cream,
+          }}>{c.title || "A clip"}</span>
+          <span style={{ display: "block", color: P.brass, fontSize: 11.5, marginTop: 3 }}>
+            from @{share.from_username}
+          </span>
+        </span>
+      </div>
+      {share.message && (
+        <p style={{
+          margin: 0, color: P.muted, fontSize: 12, fontStyle: "italic", lineHeight: 1.45,
+          display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
+        }}>“{share.message}”</p>
+      )}
+      <div style={{ display: "flex", gap: 7 }}>
+        <button onClick={onSave} style={{
+          flex: 1, padding: "9px 0", borderRadius: 10, border: "none", background: P.brass,
+          color: P.bg, fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit",
+        }}>Save to shelf</button>
+        <button onClick={onDismiss} aria-label={`Dismiss @${share.from_username}'s clip`} style={{
+          padding: "9px 12px", borderRadius: 10, border: `1px solid ${P.border}`, background: "transparent",
+          color: P.muted, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit",
+        }}>
+          <Ico d={ICONS.x} color={P.muted} size={13} />
+        </button>
       </div>
     </div>
   );
@@ -673,7 +1053,7 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
 }
 
 // ── Clip card (shelf) ────────────────────────────────────────────────────────
-function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes }) {
+function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes, onShare }) {
   const [imgDead, setImgDead] = useState(false);
   const cat = effectiveCategory(cats, clip);
   return (
@@ -727,8 +1107,13 @@ function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes }) {
       <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 10px" }}>
         <CatPill small name={cat} color={categoryColor(cats, cat)} onClick={onRecat} />
         <span style={{ flex: 1, color: P.mutedDeep, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {clip.creator || PLATFORMS[clip.platform].label}
+          {clip.creator || PLATFORMS[clip.platform].label}{clip.sharedBy ? ` · from @${clip.sharedBy}` : ""}
         </span>
+        {onShare && (
+          <button onClick={onShare} aria-label="Send to a friend" style={{ background: "none", border: "none", cursor: "pointer", padding: 3 }}>
+            <Ico d={ICONS.send} color={P.mutedDeep} size={14} />
+          </button>
+        )}
         <button onClick={onNotes} aria-label="Steps & notes" style={{ background: "none", border: "none", cursor: "pointer", padding: 3 }}>
           <Ico d={ICONS.notes} color={P.mutedDeep} size={15} />
         </button>
@@ -746,7 +1131,7 @@ function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes }) {
 const WATCH_DWELL_MS =
   (typeof window !== "undefined" && window.__MUTO_DWELL_MS) || 8000;
 
-function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onManage, onNotes, onClose }) {
+function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onManage, onNotes, onShare, onClose }) {
   const [active, setActive] = useState(startIndex);
   const [pickerFor, setPickerFor] = useState(null);
   const containerRef = useRef(null);
@@ -882,6 +1267,15 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
           {current.creator ? `${current.creator} · ` : ""}{current.title}
           {current.watchedAt && <span style={{ color: P.brass }}> · watched</span>}
         </span>
+        {onShare && (
+          <button onClick={() => onShare(current.id)} aria-label="Send to a friend" style={{
+            pointerEvents: "auto", background: "rgba(6,15,16,0.65)", border: `1px solid ${P.brass}44`,
+            borderRadius: 999, width: 34, height: 34, cursor: "pointer",
+            display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+          }}>
+            <Ico d={ICONS.send} color={P.brass} size={14} />
+          </button>
+        )}
         <button onClick={() => onNotes(current.id)} aria-label="Steps & notes" style={{
           pointerEvents: "auto", background: "rgba(6,15,16,0.65)", border: `1px solid ${P.brass}44`,
           borderRadius: 999, width: 34, height: 34, cursor: "pointer",
@@ -1108,6 +1502,10 @@ export default function App() {
   const [authSkipped, setAuthSkipped] = useState(() => localStorage.getItem("mu_skip_login") === "1");
   const [showAccount, setShowAccount] = useState(false);
   const [syncState, setSyncState] = useState({ status: "idle", at: null, error: null });
+  const [social, setSocial] = useState(null); // fetchSocial result, null while loading
+  const [shares, setShares] = useState([]); // clips friends dropped off, oldest first
+  const [showFriends, setShowFriends] = useState(false);
+  const [shareFor, setShareFor] = useState(null); // clip id being sent to a friend
   const engineRef = useRef(null);
   const stateRef = useRef({ clips: [], cats: DEFAULT_CATEGORIES });
   stateRef.current = { clips, cats };
@@ -1223,6 +1621,24 @@ export default function App() {
     setInboxNote(`tidied ${removed} duplicate save${removed === 1 ? "" : "s"}`);
   }, [clips, loaded]);
 
+  // — friends & shares —
+  // One social snapshot powers the Friends sheet, the header badge, and the
+  // share sheet; the shares inbox is the fire-and-forget landing pad. Both
+  // refresh on the same beats as sync (load, visibility, after actions).
+  const refreshSocial = useCallback(async (uidVal) => {
+    if (!supabase || !uidVal) return;
+    const soc = await fetchSocial(supabase);
+    setSocial(soc);
+    if (soc.status !== "ok") { setShares([]); return; }
+    const sh = await fetchShares(supabase, uidVal);
+    setShares(sh.status === "ok" ? sh.shares : []);
+  }, []);
+
+  useEffect(() => {
+    if (!syncConfigured || !session || !loaded) { setSocial(null); setShares([]); return; }
+    refreshSocial(session.user.id);
+  }, [session, loaded, refreshSocial]);
+
   // — sync engine —
   const runFullSync = useCallback(async () => {
     const engine = engineRef.current;
@@ -1236,11 +1652,13 @@ export default function App() {
       }
       setSyncState({ status: "idle", at: new Date().toISOString(), error: null });
       const s = await supabase.auth.getSession();
-      drainInbox(s && s.data.session ? s.data.session.user.id : null);
+      const uidVal = s && s.data.session ? s.data.session.user.id : null;
+      drainInbox(uidVal);
+      refreshSocial(uidVal);
     } catch (e) {
       setSyncState((s) => ({ ...s, status: "error", error: e.message }));
     }
-  }, [drainInbox]);
+  }, [drainInbox, refreshSocial]);
 
   useEffect(() => {
     if (!syncConfigured || !session || !loaded) { engineRef.current = null; return; }
@@ -1295,6 +1713,35 @@ export default function App() {
     const t = setTimeout(() => setInboxNote(null), 9000);
     return () => clearTimeout(t);
   }, [inboxNote]);
+
+  // — friends actions —
+  const claimHandle = async (h) => {
+    const r = await claimUsername(supabase, h);
+    if (r.status === "ok" && session) refreshSocial(session.user.id);
+    return r;
+  };
+  const requestFriend = async (h) => {
+    const r = await sendFriendRequest(supabase, h);
+    if ((r.status === "sent" || r.status === "accepted") && session) refreshSocial(session.user.id);
+    return r;
+  };
+  const respondToFriend = async (id, verdict) => {
+    const r = await respondFriend(supabase, id, verdict);
+    if (session) refreshSocial(session.user.id);
+    return r;
+  };
+  const saveShare = async (share) => {
+    setShares((s) => s.filter((x) => x.id !== share.id));
+    clearShare(supabase, share.id);
+    const clip = clipFromShare(share, uid(), OTHER);
+    if (!clip) { setInboxNote(`@${share.from_username}'s share couldn't be read as a clip`); return; }
+    setClips((cl) => [clip, ...cl]); // already-on-shelf copies merge in the duplicate sweep
+    setInboxNote(`saved — @${share.from_username}'s clip is on your shelf`);
+  };
+  const dismissShare = (share) => {
+    setShares((s) => s.filter((x) => x.id !== share.id));
+    clearShare(supabase, share.id);
+  };
 
   const recatClip = (id, name) => {
     setClips((cl) => cl.map((c) => (c.id === id ? { ...c, category: name } : c)));
@@ -1482,6 +1929,22 @@ export default function App() {
         <h1 style={{ margin: 0, fontSize: 24, fontFamily: SERIF, color: P.brass, letterSpacing: "0.5px", flex: 1 }}>
           Mutoscope
         </h1>
+        {syncConfigured && session && (
+          <button onClick={() => setShowFriends(true)} aria-label="Friends" style={{
+            background: P.surface, border: `1px solid ${P.border}`, borderRadius: 12,
+            width: 38, height: 38, cursor: "pointer", display: "flex", alignItems: "center",
+            justifyContent: "center", position: "relative",
+          }}>
+            <Ico d={ICONS.people} color={P.muted} size={19} />
+            {(shares.length + (social && social.status === "ok" ? social.incoming.length : 0)) > 0 && (
+              <span style={{
+                position: "absolute", top: -5, right: -5, minWidth: 17, height: 17, borderRadius: 9,
+                background: P.brass, color: P.bg, fontSize: 10.5, fontWeight: 800,
+                display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px",
+              }}>{shares.length + (social && social.status === "ok" ? social.incoming.length : 0)}</span>
+            )}
+          </button>
+        )}
         {syncConfigured && (
           <button onClick={() => (session ? setShowAccount(true) : (localStorage.removeItem("mu_skip_login"), setAuthSkipped(false)))}
             aria-label="Account" style={{
@@ -1500,6 +1963,21 @@ export default function App() {
           <Ico d={ICONS.plus} color={P.bg} size={19} width={2.4} />
         </button>
       </header>
+
+      {/* Shared with you — clips friends dropped off, waiting for a verdict */}
+      {shares.length > 0 && (
+        <div style={{ padding: "14px 18px 0", maxWidth: 720, margin: "0 auto" }}>
+          <p style={{ margin: "0 0 8px", fontFamily: SERIF, fontSize: 14.5, color: P.brass }}>
+            Shared with you · {shares.length}
+          </p>
+          <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 4 }}>
+            {shares.map((sh) => (
+              <ShareCard key={sh.id} share={sh}
+                onSave={() => saveShare(sh)} onDismiss={() => dismissShare(sh)} />
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Shelf switch — Shorts and longer Videos are separate shelves */}
       <div style={{ display: "flex", gap: 8, padding: "14px 18px 0", maxWidth: 720, margin: "0 auto" }}>
@@ -1573,7 +2051,8 @@ export default function App() {
                 onOpen={() => openSwipe(clip.id)}
                 onDelete={() => removeClip(clip.id)}
                 onRecat={() => setPickerFor(clip.id)}
-                onNotes={() => setNotesFor(clip.id)} />
+                onNotes={() => setNotesFor(clip.id)}
+                onShare={session ? () => setShareFor(clip.id) : null} />
             ))}
           </div>
         )}
@@ -1645,6 +2124,7 @@ export default function App() {
           onWatched={markWatched} onDelete={removeClip} onRecat={recatClip}
           onManage={() => setManagingCats(true)}
           onNotes={(id) => setNotesFor(id)}
+          onShare={session ? (id) => setShareFor(id) : null}
           onClose={() => setSwipe(null)} />
       )}
       {notesFor && (() => {
@@ -1661,6 +2141,20 @@ export default function App() {
           onSignOut={async () => { await supabase.auth.signOut(); setShowAccount(false); }}
           onClose={() => setShowAccount(false)} />
       )}
+      {showFriends && session && (
+        <FriendsSheet social={social}
+          onClaim={claimHandle} onRequest={requestFriend} onRespond={respondToFriend}
+          onClose={() => setShowFriends(false)} />
+      )}
+      {shareFor && session && (() => {
+        const c = clips.find((x) => x.id === shareFor);
+        return c ? (
+          <ShareSheet clip={c} social={social}
+            onSend={(fid, msg) => shareClip(supabase, fid, c, msg)}
+            onOpenFriends={() => { setShareFor(null); setShowFriends(true); }}
+            onClose={() => setShareFor(null)} />
+        ) : null;
+      })()}
     </div>
   );
 }

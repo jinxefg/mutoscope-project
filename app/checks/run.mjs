@@ -224,6 +224,52 @@ const handoff = await import(join(APP, "src/handoff.js"));
   ok("no client is signed-out too", (await handoff.fetchVideoNotes(null, clip)).status === "signed-out");
 }
 
+// ── 2c. friends.js — usernames, requests, sharing ────────────────────────────
+console.log("friends.js");
+const friends = await import(join(APP, "src/friends.js"));
+{
+  const n = friends.normalizeHandle;
+  ok("handles lowercase + trim", n("  Lys_Jinx ") === "lys_jinx");
+  ok("bad handles rejected", n("ab") === null && n("has space") === null && n("waaaaaaaaaaaaaaytoolong") === null && n("dash-no") === null && n("") === null);
+
+  const fat = friends.shareableClip({
+    url: "https://www.youtube.com/shorts/abcabcabc", platform: "youtube", videoId: "abcabcabc",
+    kind: "short", title: "T".repeat(999), creator: "c", thumb: "https://i.ytimg.com/x.jpg",
+    notes: "n".repeat(99999), watchedAt: "2026-07-11T00:00:00Z", category: "Recipes", id: "local-id",
+  });
+  ok("share payload caps title and notes", fat.title.length === 300 && fat.notes.length === 8000);
+  ok("share payload drops local-only fields", !("watchedAt" in fat) && !("category" in fat) && !("id" in fat));
+  ok("non-https thumb dropped", friends.shareableClip({ url: "u", platform: "tiktok", thumb: "javascript:x" }).thumb === null);
+
+  const share = {
+    id: "sh1", from_username: "donny",
+    clip: { url: "https://www.youtube.com/shorts/abcabcabc", videoId: "abcabcabc", kind: "short", title: "Bread Trick", creator: "baker", thumb: "https://t/x.jpg", notes: "1. fold" },
+  };
+  const got = friends.clipFromShare(share, "new-id", "Other", new Date("2026-07-11T20:00:00Z"));
+  ok("share becomes a fresh shelf clip", got.id === "new-id" && got.savedAt === "2026-07-11T20:00:00.000Z" && got.watchedAt === null && got.category === "Other");
+  ok("share keeps title, steps, and provenance", got.title === "Bread Trick" && got.notes === "1. fold" && got.sharedBy === "donny");
+  ok("malformed share url → null, never a dead card", friends.clipFromShare({ from_username: "x", clip: { url: "https://example.com/nope" } }, "i") === null);
+  ok("kind survives the trip", friends.clipFromShare({ from_username: "x", clip: { url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", kind: "video" } }, "i").kind === "video");
+
+  // RPC wrappers map every outcome to an honest status.
+  const rpcOk = (data) => ({ rpc: async () => ({ data, error: null }) });
+  const rpcErr = (message) => ({ rpc: async () => ({ data: null, error: { message } }) });
+  const soc = await friends.fetchSocial(rpcOk({ username: "lys", friends: [], incoming: [], outgoing: [], blocked: [] }));
+  ok("social snapshot round-trips", soc.status === "ok" && soc.username === "lys" && Array.isArray(soc.incoming));
+  ok("missing tables read as not-installed", (await friends.fetchSocial(rpcErr("Could not find the function public.mu_social in the schema cache"))).status === "not-installed");
+  ok("jwt errors read as signed-out", (await friends.fetchSocial(rpcErr("JWT expired"))).status === "signed-out");
+  ok("no client is signed-out", (await friends.fetchSocial(null)).status === "signed-out");
+  ok("request statuses pass through", (await friends.sendFriendRequest(rpcOk("accepted"), "pal")).status === "accepted");
+  ok("invalid handle never leaves the device", (await friends.sendFriendRequest(rpcOk("sent"), "no way")).status === "invalid");
+  let sent = null;
+  const spy = { rpc: async (fn, args) => { sent = { fn, args }; return { data: "sent", error: null }; } };
+  const r = await friends.shareClip(spy, "friend-1", { url: "https://www.tiktok.com/@u/video/9", platform: "tiktok", videoId: "9", title: "t", notes: "steps" }, "  try this  ");
+  ok("shareClip sends a capped payload to the right friend",
+    r.status === "ok" && sent.fn === "mu_share_clip" && sent.args.to_id === "friend-1" &&
+    sent.args.clip.notes === "steps" && sent.args.message === "try this");
+  ok("share to a stranger surfaces as its status", (await friends.shareClip(rpcOk("not-friends"), "x", { url: "u" })).status === "not-friends");
+}
+
 // ── 3. The real bundle in jsdom ──────────────────────────────────────────────
 console.log("bundle (jsdom)");
 const distDir = join(APP, "dist", "assets");
@@ -234,12 +280,16 @@ const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
 console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
-ok("build stamp present", bundle.includes("mutoscope build 4"));
+ok("build stamp present", bundle.includes("mutoscope build 5"));
 ok("retro palette baked, brass-era brown gone", bundle.includes("#0F1E20") && !bundle.includes("#16120C"));
 ok("safe-area spacers baked (notch + home indicator)",
   bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom"));
 ok("shortcut drain reports itself", bundle.includes("arrived from your Shortcut"));
 ok("duplicate sweep baked", bundle.includes("tidied") && bundle.includes("duplicate save"));
+ok("friends SQL ships in-app (Copy the SQL path)",
+  bundle.includes("create table if not exists public.mu_usernames") &&
+  bundle.includes("mu_share_clip"));
+ok("shared-with-you strip baked", bundle.includes("Shared with you"));
 
 async function boot({ search = "", preload = null, skipLogin = true, fetchStub = null } = {}) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
@@ -492,6 +542,205 @@ if (keysBaked) {
   const stored = JSON.parse(window.localStorage.getItem("mu_clips"));
   ok("boot sweep collapses doubled saves", stored.length === 1 && stored[0].title === "Real Title");
   ok("sweep announces itself", doc.body.textContent.includes("tidied 1 duplicate save"));
+}
+
+// ── 4. Friends & sharing, signed in — the real bundle with a seeded session ──
+// The Read Later password-harness pattern: plant a stored Supabase session in
+// localStorage and answer the client's REST calls at the fetch edge, so the
+// signed-in surfaces (friends button, shares strip, both sheets) run for real.
+if (keysBaked) {
+  console.log("friends & sharing (signed in, jsdom)");
+  const REF = bundle.match(/([a-z0-9]{15,})\.supabase\.co/)[1];
+  const ME = "00000000-0000-4000-8000-000000000001";
+  const DONNY = "00000000-0000-4000-8000-000000000002";
+  const NEWPAL = "00000000-0000-4000-8000-000000000003";
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const jwt = b64({ alg: "HS256", typ: "JWT" }) + "." +
+    b64({ sub: ME, role: "authenticated", exp: Math.floor(Date.now() / 1000) + 86400 }) + ".sig";
+  const sessionSeed = JSON.stringify({
+    access_token: jwt, refresh_token: "rt", token_type: "bearer",
+    expires_in: 86400, expires_at: Math.floor(Date.now() / 1000) + 86400,
+    user: { id: ME, aud: "authenticated", email: "lys@example.com", app_metadata: {}, user_metadata: {}, created_at: "2026-07-01T00:00:00Z" },
+  });
+
+  // Route table + call log; unmatched REST answers empty.
+  const makeStub = (routes) => {
+    const calls = [];
+    const stub = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || "GET").toUpperCase();
+      let body = null;
+      try { body = opts.body ? JSON.parse(opts.body) : null; } catch { /* not json */ }
+      calls.push({ url: u, method, body });
+      const hit = routes.find((r) => u.includes(r.match) && (!r.method || r.method === method));
+      const data = hit ? (typeof hit.data === "function" ? hit.data({ url: u, method, body }) : hit.data) : [];
+      const status = (hit && hit.status) || 200;
+      return {
+        ok: status < 300, status, statusText: String(status),
+        headers: { get: () => null },
+        text: async () => JSON.stringify(data),
+        json: async () => data,
+      };
+    };
+    return { stub, calls };
+  };
+
+  const SOCIAL = {
+    username: "lys",
+    friends: [{ id: DONNY, username: "donny" }],
+    incoming: [{ id: NEWPAL, username: "newpal" }],
+    outgoing: [],
+    blocked: [],
+  };
+  const SHARE_ROW = {
+    id: "sh1", from_user: DONNY, from_username: "donny",
+    clip: {
+      url: "https://www.youtube.com/shorts/abcabcabc", platform: "youtube", videoId: "abcabcabc",
+      kind: "short", title: "Shared Bread Trick", creator: "baker", thumb: null, notes: "1. fold the dough",
+    },
+    message: "try this one", created_at: "2026-07-11T19:00:00Z",
+  };
+  const tick = (ms = 100) => new Promise((r) => setTimeout(r, ms));
+
+  {
+    // Inbox + badge + save-to-shelf.
+    const { stub, calls } = makeStub([
+      { match: "/rpc/mu_social", data: SOCIAL },
+      { match: "/mu_shares", method: "GET", data: [SHARE_ROW] },
+      { match: "/mu_shares", method: "DELETE", data: [] },
+      { match: "/mu_sync", data: [] },
+      { match: "/mu_inbox", data: [] },
+    ]);
+    const { doc, window } = await boot({
+      preload: { [`sb-${REF}-auth-token`]: sessionSeed },
+      skipLogin: false, fetchStub: stub,
+    });
+    await tick(400);
+    const friendsBtn = [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Friends");
+    ok("friends button renders signed in", !!friendsBtn);
+    ok("badge counts shares + requests", !!friendsBtn && friendsBtn.textContent.trim() === "2");
+    ok("shared-with-you strip shows the drop-off",
+      doc.body.textContent.includes("Shared with you · 1") &&
+      doc.body.textContent.includes("Shared Bread Trick") &&
+      doc.body.textContent.includes("from @donny") &&
+      doc.body.textContent.includes("try this one"));
+
+    [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "Save to shelf").click();
+    await tick(150);
+    const stored = JSON.parse(window.localStorage.getItem("mu_clips") || "[]");
+    ok("save lands the clip on the shelf with steps + provenance",
+      stored.length === 1 && stored[0].title === "Shared Bread Trick" &&
+      stored[0].notes === "1. fold the dough" && stored[0].sharedBy === "donny" && !stored[0].watchedAt);
+    ok("saved share is cleared from the server inbox",
+      calls.some((c) => c.method === "DELETE" && c.url.includes("mu_shares") && c.url.includes("sh1")));
+    ok("strip empties once handled", !doc.body.textContent.includes("Shared with you"));
+    ok("save announces itself", doc.body.textContent.includes("on your shelf"));
+
+    // Friends sheet: state renders, accept fires the RPC.
+    friendsBtn.click();
+    await tick();
+    ok("sheet shows my handle", doc.body.textContent.includes("You're") && doc.body.textContent.includes("@lys"));
+    ok("incoming request waits with actions",
+      doc.body.textContent.includes("Waiting on you") && doc.body.textContent.includes("@newpal"));
+    ok("friend listed", doc.body.textContent.includes("@donny"));
+    [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "Accept").click();
+    await tick(150);
+    const acceptCall = calls.find((c) => c.url.includes("mu_friend_respond"));
+    ok("accept calls the RPC with the right verdict",
+      !!acceptCall && acceptCall.body.other === NEWPAL && acceptCall.body.verdict === "accept");
+  }
+
+  {
+    // Share a shelf clip to a friend: card button → sheet → capped RPC call.
+    const seed = JSON.stringify([{
+      id: "mine1", url: "https://www.tiktok.com/@u/video/777", platform: "tiktok", videoId: "777",
+      kind: "short", title: "My Pasta Clip", creator: "cook", thumb: null, category: "Recipes",
+      savedAt: "2026-07-10T00:00:00Z", watchedAt: null, notes: "boil, then toss",
+    }]);
+    const { stub, calls } = makeStub([
+      { match: "/rpc/mu_social", data: SOCIAL },
+      { match: "/rpc/mu_share_clip", data: "sent" },
+      { match: "/mu_shares", method: "GET", data: [] },
+      { match: "/mu_sync", data: [] },
+      { match: "/mu_inbox", data: [] },
+    ]);
+    const { doc, window } = await boot({
+      preload: { [`sb-${REF}-auth-token`]: sessionSeed, mu_clips: seed },
+      skipLogin: false, fetchStub: stub,
+    });
+    await tick(400);
+    const shareBtn = [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Send to a friend");
+    ok("clip cards carry a share button when signed in", !!shareBtn);
+    shareBtn.click();
+    await tick();
+    ok("share sheet opens on the clip", doc.body.textContent.includes("Send to a friend") && doc.body.textContent.includes("My Pasta Clip"));
+    [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "@donny").click();
+    await tick(60);
+    const noteInput = [...doc.querySelectorAll("input")].find((i) => (i.placeholder || "").startsWith("Say something"));
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(noteInput, "dinner idea");
+    noteInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await tick(60);
+    [...doc.querySelectorAll("button")].find((b) => b.textContent.includes("Send to @donny")).click();
+    await tick(150);
+    const call = calls.find((c) => c.url.includes("mu_share_clip"));
+    ok("send fires mu_share_clip at the picked friend",
+      !!call && call.body.to_id === DONNY && call.body.message === "dinner idea");
+    ok("payload is the capped share shape, steps included",
+      !!call && call.body.clip.url === "https://www.tiktok.com/@u/video/777" &&
+      call.body.clip.notes === "boil, then toss" && !("category" in call.body.clip) && !("id" in call.body.clip));
+    ok("sheet confirms the send", doc.body.textContent.includes("waiting on @donny"));
+  }
+
+  {
+    // The SQL paste not run yet: every social call 404s → honest setup card.
+    const noFn = { status: 404, data: { code: "PGRST202", message: "Could not find the function public.mu_social in the schema cache" } };
+    const { stub } = makeStub([
+      { match: "/rpc/mu_social", ...noFn },
+      { match: "/mu_shares", method: "GET", ...noFn },
+      { match: "/mu_sync", data: [] },
+      { match: "/mu_inbox", data: [] },
+    ]);
+    const { doc } = await boot({
+      preload: { [`sb-${REF}-auth-token`]: sessionSeed },
+      skipLogin: false, fetchStub: stub,
+    });
+    await tick(400);
+    [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Friends").click();
+    await tick();
+    ok("uninstalled friends reads as one honest paste",
+      doc.body.textContent.includes("isn't installed yet") && doc.body.textContent.includes("Copy the SQL"));
+    ok("no strip, no badge, no crash", !doc.body.textContent.includes("Shared with you"));
+  }
+
+  {
+    // No handle claimed yet → claim flow, normalized on the way out.
+    const { stub, calls } = makeStub([
+      { match: "/rpc/mu_claim_username", data: "lys_jinx" },
+      { match: "/rpc/mu_social", data: { ...SOCIAL, username: null, friends: [], incoming: [] } },
+      { match: "/mu_shares", method: "GET", data: [] },
+      { match: "/mu_sync", data: [] },
+      { match: "/mu_inbox", data: [] },
+    ]);
+    const { doc, window } = await boot({
+      preload: { [`sb-${REF}-auth-token`]: sessionSeed },
+      skipLogin: false, fetchStub: stub,
+    });
+    await tick(400);
+    [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Friends").click();
+    await tick();
+    ok("no handle yet → claim flow leads", doc.body.textContent.includes("Pick a handle"));
+    const input = [...doc.querySelectorAll("input")].find((i) => i.placeholder === "your_handle");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(input, "  Lys_Jinx ");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await tick(60);
+    [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "Claim it").click();
+    await tick(150);
+    const claim = calls.find((c) => c.url.includes("mu_claim_username"));
+    ok("claim normalizes the handle before it leaves", !!claim && claim.body.handle === "lys_jinx");
+    ok("claim confirms in place", doc.body.textContent.includes("You're @lys_jinx"));
+  }
 }
 
 console.log(`\n${passed}/${passed + failed} checks passed`);

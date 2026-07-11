@@ -186,3 +186,12 @@ the search results), Vignette (crowded), Flicknest (live TV site + media agency)
   my Shortshelf rec — the story-forward name won. Dir renamed `shortform/` → `mutoscope/`,
   #mutoscope-project channel + pinned status board spun up. Availability remains
   search-level only: full trademark diligence (Marginalia-style) before any domain/store spend.
+- 2026-07-11 — **Friends & sharing shaped and green-lit** (Allysa: "Let's do it. I like the
+  first way better."). The first way = **fire-and-forget share-to-a-friend**: usernames
+  (claimed handles), friend requests (send/accept/decline/block), and dropping a saved clip
+  — steps attached — into a friend's inbox, where it waits in a "Shared with you" strip
+  until saved or dismissed. Privacy default: **friends only**; strangers can't send you
+  anything. The follow/feed model was explicitly deferred — that's a different app. Built
+  as build 5: `supabase/friends.sql` (one idempotent paste) + `src/friends.js` + the
+  Friends/Share sheets. Same message queued: auto-extracted steps + transcriptions, search,
+  manually-sorted collections, pin-to-top + reorder, dark mode + safe-area polish.

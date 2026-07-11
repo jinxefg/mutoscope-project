@@ -10,9 +10,14 @@ export const PLATFORMS = {
 // A YouTube video id. TikTok ids are long digit runs.
 const YT_ID = /^[A-Za-z0-9_-]{6,15}$/;
 
-// parseClipUrl(url) → { platform, videoId, url } | null
-// videoId may be null for TikTok short links (vm.tiktok.com/…, tiktok.com/t/…)
-// — those only resolve through oEmbed, which follows the redirect server-side.
+// parseClipUrl(url) → { platform, videoId, url, kind } | null
+// kind: "short" (vertical clip) | "video" (a longer YouTube video). The URL
+// shape decides — /shorts/ links are Shorts, watch/youtu.be/embed links are
+// videos (oEmbed aspect refines the watch-link case at save time, since a
+// Short can be shared in watch clothing; see kindFromMeta). TikTok is always
+// a short, photo posts included. videoId may be null for TikTok short links
+// (vm.tiktok.com/…, tiktok.com/t/…) — those only resolve through oEmbed,
+// which follows the redirect server-side.
 export function parseClipUrl(raw) {
   if (!raw) return null;
   let url;
@@ -28,15 +33,15 @@ export function parseClipUrl(raw) {
   // — YouTube —
   if (host === "youtu.be") {
     const id = path.slice(1).split("/")[0];
-    if (YT_ID.test(id)) return ytClip(id);
+    if (YT_ID.test(id)) return ytClip(id, "video");
   }
   if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
     const shorts = path.match(/^\/shorts\/([^/?]+)/);
-    if (shorts && YT_ID.test(shorts[1])) return ytClip(shorts[1]);
+    if (shorts && YT_ID.test(shorts[1])) return ytClip(shorts[1], "short");
     const embed = path.match(/^\/(?:embed|live|v)\/([^/?]+)/);
-    if (embed && YT_ID.test(embed[1])) return ytClip(embed[1]);
+    if (embed && YT_ID.test(embed[1])) return ytClip(embed[1], "video");
     const v = url.searchParams.get("v");
-    if (v && YT_ID.test(v)) return ytClip(v);
+    if (v && YT_ID.test(v)) return ytClip(v, "video");
   }
 
   // — TikTok —
@@ -50,20 +55,53 @@ export function parseClipUrl(raw) {
         platform: "tiktok",
         videoId: post[1],
         url: `https://www.tiktok.com${path.match(/^\/@[^/]+\/(?:video|photo)\/\d+/)[0]}`,
+        kind: "short",
       };
     }
     const short = path.match(/^\/t\/([A-Za-z0-9]+)/);
-    if (short) return { platform: "tiktok", videoId: null, url: url.href };
+    if (short) return { platform: "tiktok", videoId: null, url: url.href, kind: "short" };
   }
   if (host === "vm.tiktok.com" || host === "vt.tiktok.com") {
-    if (path.length > 1) return { platform: "tiktok", videoId: null, url: url.href };
+    if (path.length > 1) return { platform: "tiktok", videoId: null, url: url.href, kind: "short" };
   }
 
   return null;
 }
 
-function ytClip(id) {
-  return { platform: "youtube", videoId: id, url: `https://www.youtube.com/shorts/${id}` };
+function ytClip(id, kind) {
+  // The canonical URL keeps the kind legible — Shorts stay /shorts/, longer
+  // videos stay watch?v= (v0 coerced everything to /shorts/, which erased
+  // the distinction; the metadata-refresh pass reclassifies those saves).
+  const url = kind === "short"
+    ? `https://www.youtube.com/shorts/${id}`
+    : `https://www.youtube.com/watch?v=${id}`;
+  return { platform: "youtube", videoId: id, url, kind };
+}
+
+// Which shelf a saved clip lives on. Old saves (pre-kind) default to the
+// shorts shelf — v0 was pitched shorts-first — until the metadata-refresh
+// pass gets a real answer from the player aspect.
+export function clipKind(clip) {
+  if (clip.kind === "short" || clip.kind === "video") return clip.kind;
+  if (clip.platform === "tiktok") return "short";
+  return "short";
+}
+
+// Titles fetchClipMeta never filled — the save-time placeholder set. These
+// clips get a metadata retry on app load instead of wearing the placeholder
+// forever.
+export function isPlaceholderTitle(title) {
+  return !title || /^(YouTube Short|YouTube video|TikTok)$/.test(title);
+}
+
+// Decide a YouTube clip's kind from what we know: an explicit /shorts/ link
+// is always a Short; otherwise trust the player aspect from oEmbed (portrait
+// ⇒ Short), else fall back to what the URL shape said.
+export function kindFromMeta(parsed, meta) {
+  if (parsed.platform === "tiktok") return "short";
+  if (parsed.kind === "short") return "short";
+  if (meta && meta.kindHint) return meta.kindHint;
+  return parsed.kind || "video";
 }
 
 // Find any parseable clip link inside free text (share sheets often hand us
@@ -130,16 +168,26 @@ export function tiktokIdFromHtml(html) {
 
 // TikTok's oEmbed only answers for /video/ URLs — photo posts must be asked
 // about in /video/ clothing (same id space, verified live 2026-07-10).
+// YouTube gets the same treatment in reverse: noembed's YouTube matcher does
+// not know /shorts/ paths at all ("no matching providers", verified live
+// 2026-07-11 — the reason every v0/v2 Short saved with a placeholder title),
+// so YouTube clips are always asked about in watch?v= clothing, which every
+// provider answers for either kind of video.
 export function oembedProbeUrl(parsed) {
   if (parsed.platform === "tiktok") return parsed.url.replace("/photo/", "/video/");
+  if (parsed.platform === "youtube" && parsed.videoId) {
+    return `https://www.youtube.com/watch?v=${parsed.videoId}`;
+  }
   return parsed.url;
 }
 
 // — metadata —
-// noembed.com first (adds CORS to both providers' oEmbed), then TikTok's own
-// endpoint (it sends CORS headers), then the keyless YouTube thumbnail. A
-// failed lookup never blocks a save: the clip keeps placeholder metadata and
-// the shelf shows it honestly.
+// YouTube: its own oEmbed first — youtube.com/oembed sends CORS headers now
+// (verified live 2026-07-11 against the github.io origin), so no proxy is
+// needed — with noembed as the fallback. TikTok: noembed first, then
+// TikTok's own endpoint (also CORS-friendly). Then the keyless YouTube
+// thumbnail. A failed lookup never blocks a save: the clip keeps placeholder
+// metadata, shows it honestly, and the refresh pass retries next run.
 export async function fetchClipMeta(parsed, fetchFn = fetch) {
   const out = {
     title: null,
@@ -147,6 +195,7 @@ export async function fetchClipMeta(parsed, fetchFn = fetch) {
     thumb: fallbackThumb(parsed),
     videoId: parsed.videoId,
     unavailable: false,
+    kindHint: null, // "short" | "video" — read off the oEmbed player aspect
   };
 
   const tryJson = async (endpoint) => {
@@ -156,21 +205,25 @@ export async function fetchClipMeta(parsed, fetchFn = fetch) {
   };
 
   const probeUrl = oembedProbeUrl(parsed);
+  const endpoints = parsed.platform === "youtube"
+    ? [
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(probeUrl)}&format=json`,
+        `https://noembed.com/embed?url=${encodeURIComponent(probeUrl)}`,
+      ]
+    : [
+        `https://noembed.com/embed?url=${encodeURIComponent(probeUrl)}`,
+        `https://www.tiktok.com/oembed?url=${encodeURIComponent(probeUrl)}`,
+      ];
   let data = null;
-  try {
-    data = await tryJson(`https://noembed.com/embed?url=${encodeURIComponent(probeUrl)}`);
-    if (data && data.error) {
-      // noembed passes provider errors through — usually a dead/private video
-      if (/not found|unavailable|private|removed/i.test(data.error)) out.unavailable = true;
-      data = null;
-    }
-  } catch {
-    data = null;
-  }
-
-  if (!data && parsed.platform === "tiktok") {
+  for (const endpoint of endpoints) {
     try {
-      data = await tryJson(`https://www.tiktok.com/oembed?url=${encodeURIComponent(probeUrl)}`);
+      data = await tryJson(endpoint);
+      if (data && data.error) {
+        // providers pass errors through — usually a dead/private video
+        if (/not found|unavailable|private|removed/i.test(data.error)) out.unavailable = true;
+        data = null;
+      }
+      if (data) break;
     } catch {
       data = null;
     }
@@ -180,6 +233,12 @@ export async function fetchClipMeta(parsed, fetchFn = fetch) {
     out.title = data.title || out.title;
     out.creator = data.author_name || out.creator;
     out.thumb = data.thumbnail_url || out.thumb;
+    // Genuinely portrait player dims prove a Short. Landscape dims prove
+    // NOTHING: YouTube's oEmbed reports a constant 200×113 player even for
+    // real Shorts (verified live 2026-07-11), so landscape must never
+    // reclassify anything.
+    const w = Number(data.width), h = Number(data.height);
+    if (w > 0 && h > 0 && h > w) out.kindHint = "short";
     if (parsed.platform === "tiktok" && !out.videoId) {
       out.videoId = tiktokIdFromHtml(data.html);
     }

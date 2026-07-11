@@ -4,16 +4,41 @@
 
 export const OTHER = "Other";
 
-// Enamel jewel tones on brass — the penny-arcade card colors.
+// Retro technicolor on teal — marquee gold, seafoam, cherry, sky, tangerine.
 export const DEFAULT_CATEGORIES = [
-  { name: "Funny", color: "#C9A24B" }, // brass
-  { name: "Recipes", color: "#7D9B76" }, // sage enamel
-  { name: "Workout", color: "#B4533A" }, // oxblood
-  { name: "With friends", color: "#5E8B8A" }, // teal enamel
-  { name: "Save forever", color: "#C77E4F" }, // burnt copper
+  { name: "Funny", color: "#E9B949" }, // marquee gold
+  { name: "Recipes", color: "#7CC6A2" }, // seafoam
+  { name: "Workout", color: "#E15B4E" }, // cherry
+  { name: "With friends", color: "#6FABD2" }, // sky
+  { name: "Save forever", color: "#E98A4E" }, // tangerine
 ];
 
-export const OTHER_COLOR = "#8A7B63";
+export const OTHER_COLOR = "#A8A08C";
+
+// Build-2 shelves carry the old brass-era colors in their synced category
+// set — remap those exact hexes to their retro counterparts on load, the
+// Read Later palette-migration trick. Custom colors that aren't in the map
+// pass through untouched.
+export const RETRO_COLOR_MAP = {
+  "#C9A24B": "#E9B949", // brass → marquee gold
+  "#7D9B76": "#7CC6A2", // sage enamel → seafoam
+  "#B4533A": "#E15B4E", // oxblood → cherry
+  "#5E8B8A": "#4FA3A5", // teal enamel → retro teal
+  "#C77E4F": "#E98A4E", // burnt copper → tangerine
+  "#A3803C": "#E9B949", // old gold swatch → marquee gold
+  "#8F9E5E": "#9BA84F", // moss swatch → avocado
+  "#96694E": "#E98A4E", // leather swatch → tangerine
+};
+
+export function migrateCategoryColors(cats) {
+  let changed = false;
+  const next = cats.map((c) => {
+    const to = RETRO_COLOR_MAP[c.color];
+    if (to && to !== c.color) { changed = true; return { ...c, color: to }; }
+    return c;
+  });
+  return changed ? next : cats;
+}
 
 export function allCategoryNames(cats) {
   return [...cats.map((c) => c.name), OTHER];

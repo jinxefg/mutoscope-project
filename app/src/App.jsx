@@ -1,28 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import {
   parseClipUrl, findClipUrl, embedUrl, fetchClipMeta, fallbackThumb, PLATFORMS,
+  clipKind, isPlaceholderTitle, kindFromMeta,
 } from "./clips.js";
 import {
   DEFAULT_CATEGORIES, OTHER, OTHER_COLOR, allCategoryNames, categoryColor,
   addCategory, renameCategory, deleteCategoryTo, moveCategory, effectiveCategory, isValidNewName,
+  migrateCategoryColors,
 } from "./categories.js";
 import { loadClips, saveClips, loadCategories, saveCategories, loadKV, saveKV } from "./storage.js";
 import { supabase, syncConfigured, friendlyAuthError, resolveShortLink } from "./supabase.js";
+import { fetchVideoNotes, sendToReadLater } from "./handoff.js";
 import { createSyncEngine } from "./sync.js";
 
-// ── Penny-arcade palette — brass & enamel. Theming lives on the chrome,
-//    never on the video surface (the one hard art-direction rule). ──────────
+// ── Retro-marquee palette — deep teal ink, popcorn gold, technicolor pops.
+//    (Build-3 note: `brass` keeps its key so nothing renames; it pours
+//    marquee gold now.) Theming lives on the chrome, never on the video
+//    surface (the one hard art-direction rule). ─────────────────────────────
 const P = {
-  bg: "#16120C",
-  surface: "#221B12",
-  surfaceHi: "#2B2318",
-  border: "#3A2F1E",
-  brass: "#C9A24B",
-  brassSoft: "rgba(201,162,75,0.16)",
-  cream: "#F0E6D2",
-  muted: "#9C8E74",
-  mutedDeep: "#6E6350",
-  danger: "#B4533A",
+  bg: "#0F1E20",
+  surface: "#162C2F",
+  surfaceHi: "#1D3A3E",
+  border: "#2E4B4F",
+  brass: "#E9B949",
+  brassSoft: "rgba(233,185,73,0.16)",
+  cream: "#F6EDD9",
+  muted: "#96B1AC",
+  mutedDeep: "#5F7C78",
+  danger: "#E15B4E",
 };
 const SERIF = "Georgia, 'Times New Roman', serif";
 const SANS = "system-ui, -apple-system, sans-serif";
@@ -41,6 +46,7 @@ const ICONS = {
   out: "M14 4h6v6M20 4L10 14M18 13v6H5V6h6",
   up: "M12 19V5M5 12l7-7 7 7",
   down: "M12 5v14M5 12l7 7 7-7",
+  notes: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
 };
 function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
   return (
@@ -396,8 +402,8 @@ function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
   );
 }
 
-// Enamel swatches for custom categories — warm arcade tones, no purple.
-const SWATCHES = ["#C9A24B", "#7D9B76", "#B4533A", "#5E8B8A", "#C77E4F", "#A3803C", "#8F9E5E", "#96694E"];
+// Technicolor swatches for custom categories — retro pop, no purple, no brown.
+const SWATCHES = ["#E9B949", "#7CC6A2", "#E15B4E", "#4FA3A5", "#E98A4E", "#6FABD2", "#D98BA3", "#9BA84F"];
 
 function CategoryManager({ cats, counts, onChange, onClose }) {
   const [newName, setNewName] = useState("");
@@ -543,6 +549,7 @@ function CategoryManager({ cats, counts, onChange, onClose }) {
 function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
   const [url, setUrl] = useState(prefill || "");
   const [cat, setCat] = useState(defaultCat);
+  const [kindPick, setKindPick] = useState(null); // null = trust the link
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const triedClipboard = useRef(false);
@@ -564,14 +571,16 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
   const save = async () => {
     if (!parsed) { setErr("Paste a YouTube Shorts or TikTok link."); return; }
     setBusy(true); setErr("");
-    let meta = { title: null, creator: null, thumb: fallbackThumb(parsed), videoId: parsed.videoId, unavailable: false };
+    let meta = { title: null, creator: null, thumb: fallbackThumb(parsed), videoId: parsed.videoId, unavailable: false, kindHint: null };
     try { meta = await fetchClipMeta(parsed); } catch { /* placeholder metadata is fine */ }
+    const kind = parsed.platform === "tiktok" ? "short" : (kindPick || kindFromMeta(parsed, meta));
     onSave({
       id: uid(),
       url: parsed.url,
       platform: parsed.platform,
       videoId: meta.videoId || parsed.videoId,
-      title: meta.title || (parsed.platform === "youtube" ? "YouTube Short" : "TikTok"),
+      kind,
+      title: meta.title || (parsed.platform === "tiktok" ? "TikTok" : kind === "video" ? "YouTube video" : "YouTube Short"),
       creator: meta.creator || null,
       thumb: meta.thumb || null,
       unavailable: !!meta.unavailable,
@@ -592,7 +601,7 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
         <span style={{ fontWeight: 700, fontSize: 16, fontFamily: SERIF, color: P.brass, display: "block", marginBottom: 12 }}>
           Save a clip
         </span>
-        <input autoFocus={!prefill} inputMode="url" value={url} placeholder="Paste a Shorts or TikTok link"
+        <input autoFocus={!prefill} inputMode="url" value={url} placeholder="Paste a YouTube or TikTok link"
           onChange={(e) => { setUrl(e.target.value); setErr(""); }}
           onKeyDown={(e) => e.key === "Enter" && save()}
           style={{
@@ -602,13 +611,31 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
           }} />
         {url && !parsed && (
           <p style={{ color: P.muted, fontSize: 12.5, margin: "8px 0 0" }}>
-            Not a clip link yet — YouTube Shorts and TikTok links work here. (Instagram is parked: Meta walls off logged-out embeds.)
+            Not a clip link yet — YouTube links (Shorts or full videos) and TikTok links work here. (Instagram is parked: Meta walls off logged-out embeds.)
           </p>
         )}
         {parsed && (
           <p style={{ color: P.brass, fontSize: 12.5, margin: "8px 0 0", display: "flex", alignItems: "center", gap: 6 }}>
-            <Ico d={ICONS.check} color={P.brass} size={13} /> {PLATFORMS[parsed.platform].label} clip
+            <Ico d={ICONS.check} color={P.brass} size={13} />
+            {parsed.platform === "tiktok" ? "TikTok clip"
+              : (kindPick || parsed.kind) === "video" ? "YouTube video — shelves with Videos"
+              : "YouTube Short — shelves with Shorts"}
           </p>
+        )}
+        {parsed && parsed.platform === "youtube" && (
+          <div style={{ display: "flex", gap: 7, marginTop: 10, alignItems: "center" }}>
+            <span style={{ color: P.mutedDeep, fontSize: 12 }}>Shelf:</span>
+            {[["short", "Shorts"], ["video", "Videos"]].map(([k, label]) => {
+              const active = (kindPick || parsed.kind) === k;
+              return (
+                <button key={k} onClick={() => setKindPick(k)} style={{
+                  background: active ? P.brassSoft : "transparent", border: `1px solid ${active ? P.brass : P.border}`,
+                  color: active ? P.brass : P.muted, borderRadius: 999, padding: "4px 12px",
+                  fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+                }}>{label}</button>
+              );
+            })}
+          </div>
         )}
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 7, margin: "14px 0 0" }}>
@@ -640,7 +667,7 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
 }
 
 // ── Clip card (shelf) ────────────────────────────────────────────────────────
-function ClipCard({ clip, cats, onOpen, onDelete, onRecat }) {
+function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes }) {
   const [imgDead, setImgDead] = useState(false);
   const cat = effectiveCategory(cats, clip);
   return (
@@ -650,7 +677,7 @@ function ClipCard({ clip, cats, onOpen, onDelete, onRecat }) {
     }}>
       <button onClick={onOpen} aria-label={`Watch ${clip.title}`} style={{
         display: "block", width: "100%", padding: 0, border: "none", cursor: "pointer",
-        background: P.surfaceHi, position: "relative", aspectRatio: "9/13", overflow: "hidden",
+        background: P.surfaceHi, position: "relative", aspectRatio: wide ? "16/9" : "9/13", overflow: "hidden",
       }}>
         {clip.thumb && !imgDead ? (
           <img src={clip.thumb} alt="" loading="lazy" onError={() => setImgDead(true)}
@@ -661,24 +688,24 @@ function ClipCard({ clip, cats, onOpen, onDelete, onRecat }) {
           </span>
         )}
         <span style={{
-          position: "absolute", inset: 0, background: "linear-gradient(180deg, transparent 55%, rgba(10,8,5,0.85))",
+          position: "absolute", inset: 0, background: "linear-gradient(180deg, transparent 55%, rgba(6,15,16,0.85))",
         }} />
         <span style={{
           position: "absolute", left: "50%", top: "44%", transform: "translate(-50%,-50%)",
-          width: 42, height: 42, borderRadius: "50%", background: "rgba(10,8,5,0.55)",
+          width: 42, height: 42, borderRadius: "50%", background: "rgba(6,15,16,0.55)",
           border: `1.5px solid ${P.brass}`, display: "flex", alignItems: "center", justifyContent: "center",
         }}>
           <Ico d={ICONS.play} color={P.brass} size={20} />
         </span>
         {clip.unavailable && (
           <span style={{
-            position: "absolute", top: 8, left: 8, background: "rgba(10,8,5,0.8)", color: P.muted,
+            position: "absolute", top: 8, left: 8, background: "rgba(6,15,16,0.8)", color: P.muted,
             fontSize: 10.5, padding: "3px 8px", borderRadius: 6, border: `1px solid ${P.border}`,
           }}>no longer available</span>
         )}
         {clip.watchedAt && (
           <span title="Watched" style={{
-            position: "absolute", top: 8, right: 8, background: "rgba(10,8,5,0.7)",
+            position: "absolute", top: 8, right: 8, background: "rgba(6,15,16,0.7)",
             borderRadius: 999, padding: "3px 8px", display: "flex", alignItems: "center", gap: 4,
             border: `1px solid ${P.brass}55`,
           }}>
@@ -696,6 +723,9 @@ function ClipCard({ clip, cats, onOpen, onDelete, onRecat }) {
         <span style={{ flex: 1, color: P.mutedDeep, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {clip.creator || PLATFORMS[clip.platform].label}
         </span>
+        <button onClick={onNotes} aria-label="Steps & notes" style={{ background: "none", border: "none", cursor: "pointer", padding: 3 }}>
+          <Ico d={ICONS.notes} color={P.mutedDeep} size={15} />
+        </button>
         <button onClick={onDelete} aria-label="Delete clip" style={{ background: "none", border: "none", cursor: "pointer", padding: 3 }}>
           <Ico d={ICONS.trash} color={P.mutedDeep} size={15} />
         </button>
@@ -710,7 +740,7 @@ function ClipCard({ clip, cats, onOpen, onDelete, onRecat }) {
 const WATCH_DWELL_MS =
   (typeof window !== "undefined" && window.__MUTO_DWELL_MS) || 8000;
 
-function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onManage, onClose }) {
+function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onManage, onNotes, onClose }) {
   const [active, setActive] = useState(startIndex);
   const [pickerFor, setPickerFor] = useState(null);
   const containerRef = useRef(null);
@@ -814,11 +844,11 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
         pointerEvents: "none", fontFamily: SANS,
       }}>
         <span style={{
-          color: P.brass, fontSize: 12.5, fontWeight: 700, background: "rgba(10,8,5,0.65)",
+          color: P.brass, fontSize: 12.5, fontWeight: 700, background: "rgba(6,15,16,0.65)",
           padding: "5px 11px", borderRadius: 999, border: `1px solid ${P.brass}44`,
         }}>{active + 1} / {clips.length}</span>
         <button onClick={onClose} aria-label="Close" style={{
-          pointerEvents: "auto", background: "rgba(10,8,5,0.65)", border: `1px solid ${P.brass}44`,
+          pointerEvents: "auto", background: "rgba(6,15,16,0.65)", border: `1px solid ${P.brass}44`,
           borderRadius: 999, width: 34, height: 34, cursor: "pointer",
           display: "flex", alignItems: "center", justifyContent: "center",
         }}>
@@ -843,8 +873,15 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
           {current.creator ? `${current.creator} · ` : ""}{current.title}
           {current.watchedAt && <span style={{ color: P.brass }}> · watched</span>}
         </span>
+        <button onClick={() => onNotes(current.id)} aria-label="Steps & notes" style={{
+          pointerEvents: "auto", background: "rgba(6,15,16,0.65)", border: `1px solid ${P.brass}44`,
+          borderRadius: 999, width: 34, height: 34, cursor: "pointer",
+          display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
+        }}>
+          <Ico d={ICONS.notes} color={P.brass} size={15} />
+        </button>
         <button onClick={() => onDelete(current.id)} aria-label="Delete clip" style={{
-          pointerEvents: "auto", background: "rgba(10,8,5,0.65)", border: `1px solid ${P.border}`,
+          pointerEvents: "auto", background: "rgba(6,15,16,0.65)", border: `1px solid ${P.border}`,
           borderRadius: 999, width: 34, height: 34, cursor: "pointer",
           display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
         }}>
@@ -861,6 +898,171 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
   );
 }
 
+// ── Steps & notes sheet ──────────────────────────────────────────────────────
+// The how-to companion. TikTok captions are already saved on the clip (the
+// oEmbed title IS the caption); YouTube descriptions arrive server-side via
+// the mu_meta RPC — one SQL paste installs it, and until then the sheet says
+// so honestly. From here steps can be copied or sent to Read Later: both
+// apps share one Supabase project and one login, so the item simply appears
+// on the other shelf at its next sync.
+const READ_LATER_URL = "https://jinxefg.github.io/read-later/";
+
+function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
+  const isTikTok = clip.platform === "tiktok";
+  const cached = isTikTok ? (clip.title || "") : (clip.notes != null ? clip.notes : null);
+  const [state, setState] = useState(() =>
+    cached != null ? { status: "ok", notes: cached } : { status: "loading" });
+  const [sendState, setSendState] = useState("idle"); // idle | busy | sent | failed
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (cached != null) return;
+    if (!session || !supabase) { setState({ status: "signed-out" }); return; }
+    let dead = false;
+    (async () => {
+      const res = await fetchVideoNotes(supabase, clip);
+      if (dead) return;
+      if (res.status === "ok") {
+        setState({ status: "ok", notes: res.notes });
+        onCache(clip.id, res.notes, res.kind);
+      } else setState(res);
+    })();
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const notes = state.status === "ok" ? state.notes : "";
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(notes);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* ignore */ }
+  };
+  const send = async () => {
+    setSendState("busy");
+    try {
+      await sendToReadLater(supabase, session.user.id, clip, notes);
+      setSendState("sent");
+    } catch {
+      setSendState("failed");
+    }
+  };
+
+  const actBtn = (primary) => ({
+    flex: 1, padding: "12px 0", borderRadius: 12, cursor: "pointer",
+    background: primary ? P.brass : P.surfaceHi, color: primary ? P.bg : P.cream,
+    border: primary ? "none" : `1px solid ${P.border}`,
+    fontWeight: 700, fontSize: 13.5, fontFamily: "inherit",
+    display: "flex", alignItems: "center", justifyContent: "center", gap: 7,
+  });
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.78)", zIndex: 145,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end", fontFamily: SANS,
+    }} onClick={onClose}>
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 40px", borderTop: `1px solid ${P.border}` }}
+        onClick={(e) => e.stopPropagation()}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <span style={{ fontWeight: 700, fontSize: 17, fontFamily: SERIF, color: P.brass }}>Steps & notes</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+        <p style={{ margin: "0 0 12px", color: P.muted, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {clip.creator ? `${clip.creator} · ` : ""}{clip.title}
+        </p>
+
+        {state.status === "loading" && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, color: P.muted, fontSize: 13.5, padding: "18px 0" }}>
+            <Spin color={P.brass} /> Fetching the description…
+          </div>
+        )}
+
+        {state.status === "ok" && (
+          notes.trim() ? (
+            <div style={{
+              background: P.bg, border: `1px solid ${P.border}`, borderRadius: 12,
+              padding: "14px 15px", maxHeight: "42dvh", overflowY: "auto",
+              color: P.cream, fontSize: 13.5, lineHeight: 1.65, whiteSpace: "pre-wrap",
+              overflowWrap: "break-word",
+            }}>{notes.trim()}</div>
+          ) : (
+            <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
+              {isTikTok ? "This TikTok was saved without a caption." : "No description on this one."}
+            </p>
+          )
+        )}
+
+        {state.status === "missing-rpc" && (
+          <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
+            Description fetch isn&apos;t installed yet — it&apos;s the <code style={{ color: P.brass }}>mu_meta</code> block
+            at the end of <code style={{ color: P.brass }}>schema.sql</code>, one paste in the Supabase SQL editor.
+          </p>
+        )}
+        {state.status === "signed-out" && (
+          <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
+            Sign in to fetch YouTube descriptions — the lookup runs through your account.
+          </p>
+        )}
+        {state.status === "error" && (
+          <p style={{ color: P.danger, fontSize: 13, lineHeight: 1.6, margin: "10px 0" }}>
+            Couldn&apos;t fetch the description{state.error ? ` — ${state.error}` : ""}.
+          </p>
+        )}
+
+        {state.status === "ok" && notes.trim() && (
+          <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+            <button onClick={copy} style={actBtn(false)}>{copied ? "Copied ✓" : "Copy"}</button>
+            {session && sendState !== "sent" && (
+              <button onClick={send} disabled={sendState === "busy"} style={actBtn(true)}>
+                {sendState === "busy" ? <><Spin /> Sending…</> : "Send to Read Later"}
+              </button>
+            )}
+            {session && sendState === "sent" && (
+              <a href={READ_LATER_URL} target="_blank" rel="noreferrer" style={{ ...actBtn(true), textDecoration: "none" }}>
+                On your Read Later shelf ✓
+              </a>
+            )}
+          </div>
+        )}
+        {sendState === "failed" && (
+          <p style={{ color: P.danger, fontSize: 12.5, margin: "8px 0 0" }}>
+            Couldn&apos;t reach Read Later&apos;s shelf — try again in a moment.
+          </p>
+        )}
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 14 }}>
+          <a href={clip.url} target="_blank" rel="noreferrer" style={{
+            color: P.mutedDeep, fontSize: 12.5, display: "inline-flex", alignItems: "center",
+            gap: 6, textDecoration: "none",
+          }}>
+            Open on {PLATFORMS[clip.platform].label} <Ico d={ICONS.out} color={P.mutedDeep} size={13} />
+          </a>
+          {clip.platform === "youtube" && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span style={{ color: P.mutedDeep, fontSize: 11.5 }}>Shelf:</span>
+              {[["short", "Shorts"], ["video", "Videos"]].map(([k, label]) => {
+                const active = clipKind(clip) === k;
+                return (
+                  <button key={k} onClick={() => onSetKind(clip.id, k)} style={{
+                    background: active ? P.brassSoft : "transparent",
+                    border: `1px solid ${active ? P.brass : P.border}`,
+                    color: active ? P.brass : P.muted, borderRadius: 999, padding: "3px 10px",
+                    fontSize: 11.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+                  }}>{label}</button>
+                );
+              })}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── App ──────────────────────────────────────────────────────────────────────
 export default function App() {
   const [clips, setClips] = useState([]);
@@ -868,6 +1070,16 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [filter, setFilter] = useState("All");
   const [unwatchedOnly, setUnwatchedOnly] = useState(false);
+  // Shorts and longer videos are separate shelves — never mixed (Allysa,
+  // 2026-07-11). The pick survives a relaunch.
+  const [shelf, setShelfState] = useState(() => {
+    try { return localStorage.getItem("mu_shelf") === "video" ? "video" : "short"; } catch { return "short"; }
+  });
+  const setShelf = (k) => {
+    setShelfState(k);
+    try { localStorage.setItem("mu_shelf", k); } catch { /* ignore */ }
+  };
+  const [notesFor, setNotesFor] = useState(null); // clip id whose steps sheet is open
   const [showAdd, setShowAdd] = useState(false);
   const [prefill, setPrefill] = useState("");
   // Default sticks — the zero-friction rule — and survives a relaunch.
@@ -895,7 +1107,7 @@ export default function App() {
     (async () => {
       const [cl, ca] = await Promise.all([loadClips(), loadCategories()]);
       setClips(cl);
-      if (ca) setCats(ca);
+      if (ca) setCats(migrateCategoryColors(ca));
       setLoaded(true);
     })();
   }, []);
@@ -945,7 +1157,9 @@ export default function App() {
             added.push({
               id: uid(), url: hit.url, platform: hit.platform,
               videoId: meta.videoId || hit.videoId,
-              title: meta.title || (hit.platform === "youtube" ? "YouTube Short" : "TikTok"),
+              kind: kindFromMeta(hit, meta),
+              title: meta.title || (hit.platform === "tiktok" ? "TikTok"
+                : kindFromMeta(hit, meta) === "video" ? "YouTube video" : "YouTube Short"),
               creator: meta.creator || null, thumb: meta.thumb || null,
               unavailable: !!meta.unavailable, category: OTHER,
               savedAt: new Date().toISOString(), watchedAt: null,
@@ -1035,6 +1249,52 @@ export default function App() {
     setClips((cl) => cl.map((c) => (c.id === id && !c.watchedAt ? { ...c, watchedAt: new Date().toISOString() } : c)));
   }, []);
 
+  // A fetched description is worth keeping (it rides sync), and its canonical
+  // page knows the clip's true kind — a /shorts/ canonical beats any guess.
+  const cacheNotes = useCallback((id, notes, kind) => {
+    setClips((cl) => cl.map((c) =>
+      c.id === id ? { ...c, notes, ...(kind ? { kind } : {}) } : c));
+  }, []);
+
+  // — metadata refresh —
+  // Two debts one pass pays: saves whose oEmbed lookup failed wear their
+  // placeholder title forever, and build-2 clips predate the shorts/videos
+  // split (no kind, URLs coerced to /shorts/). One bounded retry per app run
+  // fills real titles and files each clip on its true shelf via the player
+  // aspect. No network answer still files the clip (shorts by default) so
+  // the pass never spins on the same clip within a run.
+  const refreshTried = useRef(new Set());
+  useEffect(() => {
+    if (!loaded) return;
+    const stale = clips
+      .filter((c) => c.videoId && !refreshTried.current.has(c.id) &&
+        (isPlaceholderTitle(c.title) || !c.kind))
+      .slice(0, 12);
+    if (!stale.length) return;
+    stale.forEach((c) => refreshTried.current.add(c.id));
+    (async () => {
+      for (const clip of stale) {
+        const parsed = parseClipUrl(clip.url);
+        let meta = null;
+        if (parsed) {
+          try { meta = await fetchClipMeta(parsed); } catch { meta = null; }
+        }
+        setClips((cl) => cl.map((c) => {
+          if (c.id !== clip.id) return c;
+          const kind = c.kind ||
+            (c.platform === "tiktok" ? "short" : (meta && meta.kindHint) || clipKind(c));
+          return {
+            ...c,
+            kind,
+            title: meta && meta.title ? meta.title : c.title,
+            creator: (meta && meta.creator) || c.creator,
+            thumb: (meta && meta.thumb) || c.thumb,
+          };
+        }));
+      }
+    })();
+  }, [clips, loaded]);
+
   // — short-link repair —
   // TikTok share links saved without a playable id (tiktok.com/t/…, vm.…)
   // get one repair attempt per app run: the mu_resolve RPC follows the
@@ -1090,12 +1350,18 @@ export default function App() {
   }, [clips, cats]);
 
   // — filtering —
+  const shelfCounts = useMemo(() => {
+    const m = { short: 0, video: 0 };
+    for (const c of clips) m[clipKind(c)]++;
+    return m;
+  }, [clips]);
+
   const filtered = useMemo(() => {
-    let list = clips;
+    let list = clips.filter((c) => clipKind(c) === shelf);
     if (filter !== "All") list = list.filter((c) => effectiveCategory(cats, c) === filter);
     if (unwatchedOnly) list = list.filter((c) => !c.watchedAt);
     return list;
-  }, [clips, cats, filter, unwatchedOnly]);
+  }, [clips, cats, shelf, filter, unwatchedOnly]);
 
   const openSwipe = (clipId) => {
     const ids = filtered.map((c) => c.id);
@@ -1179,9 +1445,25 @@ export default function App() {
         </button>
       </header>
 
+      {/* Shelf switch — Shorts and longer Videos are separate shelves */}
+      <div style={{ display: "flex", gap: 8, padding: "14px 18px 0", maxWidth: 720, margin: "0 auto" }}>
+        {[["short", "Shorts"], ["video", "Videos"]].map(([k, label]) => {
+          const active = shelf === k;
+          return (
+            <button key={k} onClick={() => setShelf(k)} style={{
+              flex: 1, padding: "10px 0", borderRadius: 12, cursor: "pointer",
+              background: active ? P.brassSoft : "transparent",
+              border: `1px solid ${active ? P.brass : P.border}`,
+              color: active ? P.brass : P.muted, fontWeight: 700, fontSize: 14.5,
+              fontFamily: SERIF, letterSpacing: "0.5px",
+            }}>{label}{shelfCounts[k] ? ` · ${shelfCounts[k]}` : ""}</button>
+          );
+        })}
+      </div>
+
       {/* Filter bar — always visible, the "easier to look for" half */}
       <div style={{
-        display: "flex", gap: 7, overflowX: "auto", padding: "14px 18px 4px",
+        display: "flex", gap: 7, overflowX: "auto", padding: "10px 18px 4px",
         maxWidth: 720, margin: "0 auto",
       }}>
         {chip("All", filter === "All", null, () => setFilter("All"))}
@@ -1209,7 +1491,12 @@ export default function App() {
             <p style={{ fontSize: 13.5, lineHeight: 1.6, maxWidth: 280, margin: "0 auto" }}>
               {clips.length === 0
                 ? "Save a Short or a TikTok worth keeping and it lands on this shelf — your feed, your categories, nobody's algorithm."
-                : unwatchedOnly ? "Everything in this view has been watched." : "No clips in this category yet."}
+                : unwatchedOnly ? "Everything in this view has been watched."
+                : shelfCounts[shelf] === 0
+                  ? (shelf === "video"
+                    ? "No longer videos yet — save a regular YouTube link and it shelves here, apart from your shorts."
+                    : "No shorts yet — YouTube Shorts and TikToks live on this shelf.")
+                  : "No clips in this category yet."}
             </p>
             {clips.length === 0 && (
               <button onClick={() => setShowAdd(true)} style={{
@@ -1219,12 +1506,18 @@ export default function App() {
             )}
           </div>
         ) : (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12 }}>
+          <div style={{
+            display: "grid", gap: 12,
+            gridTemplateColumns: shelf === "video"
+              ? "repeat(auto-fill, minmax(220px, 1fr))"
+              : "repeat(auto-fill, minmax(150px, 1fr))",
+          }}>
             {filtered.map((clip) => (
-              <ClipCard key={clip.id} clip={clip} cats={cats}
+              <ClipCard key={clip.id} clip={clip} cats={cats} wide={shelf === "video"}
                 onOpen={() => openSwipe(clip.id)}
                 onDelete={() => removeClip(clip.id)}
-                onRecat={() => setPickerFor(clip.id)} />
+                onRecat={() => setPickerFor(clip.id)}
+                onNotes={() => setNotesFor(clip.id)} />
             ))}
           </div>
         )}
@@ -1277,8 +1570,17 @@ export default function App() {
           startIndex={Math.min(swipe.startIndex, swipeClips.length - 1)}
           onWatched={markWatched} onDelete={removeClip} onRecat={recatClip}
           onManage={() => setManagingCats(true)}
+          onNotes={(id) => setNotesFor(id)}
           onClose={() => setSwipe(null)} />
       )}
+      {notesFor && (() => {
+        const c = clips.find((x) => x.id === notesFor);
+        return c ? (
+          <NotesSheet clip={c} session={session} onCache={cacheNotes}
+            onSetKind={(id, k) => setClips((cl) => cl.map((x) => (x.id === id ? { ...x, kind: k } : x)))}
+            onClose={() => setNotesFor(null)} />
+        ) : null;
+      })()}
       {showAccount && session && (
         <AccountSheet email={session.user.email} syncState={syncState}
           onSyncNow={runFullSync}

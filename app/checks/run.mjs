@@ -43,17 +43,46 @@ const clips = await import(join(APP, "src/clips.js"));
   ok("no embed without id", clips.embedUrl({ platform: "tiktok", videoId: null }) === null);
   ok("yt thumb keyless", clips.fallbackThumb({ platform: "youtube", videoId: "x1y2z3w4" })?.includes("i.ytimg.com/vi/x1y2z3w4"));
   ok("tiktok id from oembed html", clips.tiktokIdFromHtml('<blockquote data-video-id="777">…</blockquote>') === "777");
+
+  // — kinds: shorts vs longer videos —
+  const watch = p("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+  ok("watch link is a video, url stays watch?v=", watch.kind === "video" && watch.url.includes("/watch?v=dQw4w9WgXcQ"));
+  ok("shorts link is a short, url stays /shorts/", (() => {
+    const sh = p("https://www.youtube.com/shorts/abc123XYZ_-");
+    return sh.kind === "short" && sh.url.includes("/shorts/");
+  })());
+  ok("youtu.be defaults to video", p("https://youtu.be/dQw4w9WgXcQ").kind === "video");
+  ok("tiktok is always a short (photos too)",
+    p("https://www.tiktok.com/@u/video/123").kind === "short" &&
+    p("https://www.tiktok.com/@u/photo/123").kind === "short" &&
+    p("https://vm.tiktok.com/Zab1/").kind === "short");
+  ok("clipKind: old kindless saves default to the shorts shelf",
+    clips.clipKind({ platform: "youtube" }) === "short" && clips.clipKind({ platform: "tiktok" }) === "short");
+  ok("clipKind honors an explicit kind", clips.clipKind({ platform: "youtube", kind: "video" }) === "video");
+  ok("placeholder titles flagged for refresh",
+    clips.isPlaceholderTitle("YouTube Short") && clips.isPlaceholderTitle("TikTok") &&
+    clips.isPlaceholderTitle(null) && !clips.isPlaceholderTitle("How to laminate dough"));
+  ok("kindFromMeta: /shorts/ link beats a landscape hint",
+    clips.kindFromMeta({ platform: "youtube", kind: "short" }, { kindHint: "video" }) === "short");
+  ok("kindFromMeta: portrait player reclassifies a watch link",
+    clips.kindFromMeta({ platform: "youtube", kind: "video" }, { kindHint: "short" }) === "short");
+  ok("kindFromMeta: no hint trusts the url shape",
+    clips.kindFromMeta({ platform: "youtube", kind: "video" }, { kindHint: null }) === "video");
 }
 {
-  // fetchClipMeta with a stubbed fetch: noembed answers for YouTube.
+  // fetchClipMeta with a stubbed fetch: YouTube asks its own oEmbed first.
   const stub = async (url) => ({
     ok: true,
-    json: async () => url.includes("noembed")
+    json: async () => url.includes("youtube.com/oembed")
       ? { title: "A Short", author_name: "Creator", thumbnail_url: "https://t/x.jpg" }
       : { title: "tt", author_name: "who", html: '<a href="https://www.tiktok.com/@u/video/999">x</a>' },
   });
-  const m = await clips.fetchClipMeta({ platform: "youtube", videoId: "abc", url: "https://youtu.be/abc" }, stub);
-  ok("meta via noembed", m.title === "A Short" && m.creator === "Creator");
+  let asked = [];
+  const spyStub = async (url) => { asked.push(url); return stub(url); };
+  const m = await clips.fetchClipMeta({ platform: "youtube", videoId: "abc123def45", url: "https://www.youtube.com/shorts/abc123def45" }, spyStub);
+  ok("meta via youtube's own oembed", m.title === "A Short" && m.creator === "Creator");
+  ok("youtube asked first, in watch clothing (noembed rejects /shorts/)",
+    asked[0].includes("youtube.com/oembed") && decodeURIComponent(asked[0]).includes("watch?v=abc123def45"));
   const failStub = async () => { throw new Error("offline"); };
   const m2 = await clips.fetchClipMeta({ platform: "youtube", videoId: "abc", url: "u" }, failStub);
   ok("meta failure keeps yt thumb", m2.title === null && m2.thumb?.includes("i.ytimg.com"));
@@ -65,6 +94,15 @@ const clips = await import(join(APP, "src/clips.js"));
   });
   const m3 = await clips.fetchClipMeta({ platform: "tiktok", videoId: null, url: "https://vm.tiktok.com/Z/" }, shortStub);
   ok("tiktok short link resolves via oembed", m3.videoId === "123456" && m3.title === "resolved");
+
+  // The oEmbed player aspect is the kind hint.
+  const dimStub = (w, h) => async () => ({ ok: true, json: async () => ({ title: "t", width: w, height: h }) });
+  const port = await clips.fetchClipMeta({ platform: "youtube", videoId: "a", url: "u" }, dimStub(200, 356));
+  ok("portrait player hints short", port.kindHint === "short");
+  const land = await clips.fetchClipMeta({ platform: "youtube", videoId: "a", url: "u" }, dimStub(480, 270));
+  ok("landscape dims prove nothing (yt reports 200×113 even for Shorts)", land.kindHint === null);
+  const sq = await clips.fetchClipMeta({ platform: "youtube", videoId: "a", url: "u" }, dimStub(100, 100));
+  ok("square/missing dims hint nothing", sq.kindHint === null);
 }
 
 // ── 2. categories.js — one bucket per clip ───────────────────────────────────
@@ -88,6 +126,45 @@ const cat = await import(join(APP, "src/categories.js"));
     && cat.moveCategory(cats, cats[cats.length - 1].name, 1) === cats);
   ok("dupes/Other rejected as new names", !cat.isValidNewName(cats, "funny") && !cat.isValidNewName(cats, "other"));
   ok("orphan category renders as Other", cat.effectiveCategory(cats, { category: "Ghost" }) === cat.OTHER);
+
+  // Brass-era colors migrate to the retro map; custom hexes pass through.
+  const old = [{ name: "Funny", color: "#C9A24B" }, { name: "Mine", color: "#123456" }];
+  const mig = cat.migrateCategoryColors(old);
+  ok("brass-era colors remap to retro", mig[0].color === "#E9B949");
+  ok("custom colors untouched", mig[1].color === "#123456");
+  ok("already-retro set returns the same array", cat.migrateCategoryColors(mig) === mig);
+}
+
+// ── 2b. handoff.js — steps & the Read Later bridge ──────────────────────────
+console.log("handoff.js");
+const handoff = await import(join(APP, "src/handoff.js"));
+{
+  const clip = { id: "x", url: "https://www.youtube.com/watch?v=abc123def45", title: "Bread at home", creator: "baker", platform: "youtube" };
+  const item = handoff.readLaterItem(clip, "Step 1: flour.\nStep 2: water.", new Date("2026-07-11T12:00:00Z"));
+  ok("read later item is a text save (raw, no url)", item.raw.startsWith("Step 1") && item.url === "" && item.content === "");
+  ok("item carries the clip's title/creator/link", item.title === "Bread at home" && item.byline === "baker" && item.source === clip.url && item.raw.includes(clip.url));
+  ok("item shape matches Read Later's save sheet", ["id","raw","url","source","title","byline","siteName","content","category","summary","savedAt","read","readTime","extracted","pendingExtract"].every((k) => k in item));
+  ok("files under Other, unread, real readTime", item.category === "Other" && item.read === false && item.readTime >= 1);
+
+  // sendToReadLater writes one rl_sync row in the engine's shape.
+  let row = null;
+  const fake = { from: (t) => ({ upsert: async (r) => { row = { table: t, ...r }; return { error: null }; } }) };
+  await handoff.sendToReadLater(fake, "user-1", clip, "the steps");
+  ok("row lands in rl_sync as an items upsert", row.table === "rl_sync" && row.collection === "items" && row.user_id === "user-1" && row.deleted === false && row.data.raw.includes("the steps"));
+
+  const boom = { from: () => ({ upsert: async () => ({ error: { message: "nope" } }) }) };
+  const failed = await handoff.sendToReadLater(boom, "u", clip, "x").then(() => false, () => true);
+  ok("upsert failure surfaces as a throw", failed);
+
+  // fetchVideoNotes maps RPC outcomes honestly.
+  const okClient = { rpc: async () => ({ data: { description: "mix it", title: "T", author: "A", seconds: "62", kind: "short" }, error: null }) };
+  const good = await handoff.fetchVideoNotes(okClient, clip);
+  ok("notes fetch returns description + kind", good.status === "ok" && good.notes === "mix it" && good.kind === "short" && good.seconds === 62);
+  const noRpc = { rpc: async () => ({ data: null, error: { message: "Could not find the function public.mu_meta in the schema cache" } }) };
+  ok("missing RPC reported as missing-rpc", (await handoff.fetchVideoNotes(noRpc, clip)).status === "missing-rpc");
+  const signedOut = { rpc: async () => ({ data: null, error: { message: "not signed in" } }) };
+  ok("signed-out reported as signed-out", (await handoff.fetchVideoNotes(signedOut, clip)).status === "signed-out");
+  ok("no client is signed-out too", (await handoff.fetchVideoNotes(null, clip)).status === "signed-out");
 }
 
 // ── 3. The real bundle in jsdom ──────────────────────────────────────────────
@@ -100,9 +177,10 @@ const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
 console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
-ok("build stamp present", bundle.includes("mutoscope build 2"));
+ok("build stamp present", bundle.includes("mutoscope build 3"));
+ok("retro palette baked, brass-era brown gone", bundle.includes("#0F1E20") && !bundle.includes("#16120C"));
 
-async function boot({ search = "", preload = null, skipLogin = true } = {}) {
+async function boot({ search = "", preload = null, skipLogin = true, fetchStub = null } = {}) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
     url: "https://jinxefg.github.io/mutoscope/" + search,
     runScripts: "outside-only", pretendToBeVisual: true,
@@ -112,7 +190,7 @@ async function boot({ search = "", preload = null, skipLogin = true } = {}) {
   window.HTMLElement.prototype.scrollIntoView = function () {};
   window.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe() {} unobserve() {} disconnect() {} };
   window.indexedDB = undefined; // force the localStorage fallback path
-  window.fetch = async () => ({ ok: false, status: 599, json: async () => ({}) });
+  window.fetch = fetchStub || (async () => ({ ok: false, status: 599, json: async () => ({}) }));
   window.navigator.clipboard || Object.defineProperty(window.navigator, "clipboard", { value: { readText: async () => "" } });
   // A keyed bundle boots to the sign-in screen — the shelf flows below all
   // test the skipped-login path (the Read Later harness pattern).
@@ -263,6 +341,83 @@ if (keysBaked) {
   await tick();
   cats = JSON.parse(window.localStorage.getItem("mu_categories"));
   ok("empty category deletes without asking", !cats.some((c) => c.name === "Workout") && !doc.body.textContent.includes("where should they go?"));
+}
+
+{
+  // Shelves: shorts and videos never mix; the tabs carry counts.
+  const seed = JSON.stringify([
+    { id: "s1", url: "https://www.youtube.com/shorts/aaaaaaaaa", platform: "youtube", videoId: "aaaaaaaaa", kind: "short", title: "A Short One", creator: "c1", thumb: null, category: "Funny", savedAt: "2026-07-09T00:00:00Z", watchedAt: null },
+    { id: "v1", url: "https://www.youtube.com/watch?v=bbbbbbbbb", platform: "youtube", videoId: "bbbbbbbbb", kind: "video", title: "A Long One", creator: "c2", thumb: null, category: "Funny", savedAt: "2026-07-08T00:00:00Z", watchedAt: null },
+    { id: "t1", url: "https://www.tiktok.com/@u/video/123", platform: "tiktok", videoId: "123", kind: "short", title: "Caption with steps: 1. mix 2. bake", creator: "c3", thumb: null, category: "Recipes", savedAt: "2026-07-07T00:00:00Z", watchedAt: null },
+  ]);
+  const { doc, window } = await boot({ preload: { mu_clips: seed } });
+  const tick = () => new Promise((r) => setTimeout(r, 80));
+  const btn = (t) => [...doc.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith(t));
+
+  ok("shelf tabs render with counts", !!btn("Shorts · 2") && !!btn("Videos · 1"));
+  ok("shorts shelf shows only shorts", doc.body.textContent.includes("A Short One") && !doc.body.textContent.includes("A Long One"));
+
+  btn("Videos · 1").click();
+  await tick();
+  ok("videos shelf shows only the video", doc.body.textContent.includes("A Long One") && !doc.body.textContent.includes("A Short One"));
+  ok("shelf pick persists", window.localStorage.getItem("mu_shelf") === "video");
+
+  const feed = [...doc.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Watch"));
+  feed.click();
+  await tick();
+  const iframe = doc.querySelector("iframe");
+  ok("videos feed plays only videos", !!iframe && iframe.src.includes("embed/bbbbbbbbb"));
+  [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Close").click();
+  await tick();
+
+  btn("Shorts · 2").click();
+  await tick();
+  ok("back on the shorts shelf", doc.body.textContent.includes("A Short One"));
+
+  // Steps & notes: a TikTok's caption is already the notes.
+  const notesBtns = [...doc.querySelectorAll("button")].filter((b) => b.getAttribute("aria-label") === "Steps & notes");
+  ok("cards carry a steps button", notesBtns.length >= 2);
+  // Cards render in savedAt order — the TikTok is the second short.
+  notesBtns[1].click();
+  await tick();
+  ok("notes sheet opens with the caption", doc.body.textContent.includes("Steps & notes") && doc.body.textContent.includes("1. mix 2. bake"));
+  const copyBtn = [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "Copy");
+  ok("caption is copyable", !!copyBtn);
+  ok("send to read later hidden while signed out", !doc.body.textContent.includes("Send to Read Later"));
+}
+
+{
+  // Saving a watch link files it on the Videos shelf.
+  const { doc, window } = await boot();
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ title: "A Documentary", author_name: "pbs", width: 480, height: 270 }) });
+  [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Save a clip").click();
+  await new Promise((r) => setTimeout(r, 60));
+  const input = doc.querySelector("input[inputmode='url']");
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  setter.call(input, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 60));
+  ok("save sheet announces the Videos shelf", doc.body.textContent.includes("YouTube video — shelves with Videos"));
+  [...doc.querySelectorAll("button")].find((b) => b.textContent.includes("Save to the shelf")).click();
+  await new Promise((r) => setTimeout(r, 150));
+  const stored = JSON.parse(window.localStorage.getItem("mu_clips") || "[]");
+  ok("watch link saved as kind video, watch url kept", stored.length === 1 && stored[0].kind === "video" && stored[0].url.includes("watch?v="));
+}
+
+{
+  // The metadata-refresh pass: a kindless build-2 save with a placeholder
+  // title gets a real title and files itself by the player aspect.
+  const seed = JSON.stringify([
+    { id: "old1", url: "https://www.youtube.com/shorts/ccccccccc", platform: "youtube", videoId: "ccccccccc", title: "YouTube Short", creator: null, thumb: null, category: "Other", savedAt: "2026-07-10T00:00:00Z", watchedAt: null },
+  ]);
+  const { window } = await boot({
+    preload: { mu_clips: seed },
+    fetchStub: async () => ({ ok: true, status: 200, json: async () => ({ title: "Real Title At Last", author_name: "maker", width: 480, height: 270 }) }),
+  });
+  await new Promise((r) => setTimeout(r, 400));
+  const stored = JSON.parse(window.localStorage.getItem("mu_clips"));
+  ok("refresh pass fills the real title", stored[0].title === "Real Title At Last");
+  ok("refresh pass files old shorts-coerced saves as shorts", stored[0].kind === "short");
 }
 
 console.log(`\n${passed}/${passed + failed} checks passed`);

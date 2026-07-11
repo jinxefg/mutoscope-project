@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import {
   parseClipUrl, findClipUrl, embedUrl, fetchClipMeta, fallbackThumb, PLATFORMS,
-  clipKind, isPlaceholderTitle, kindFromMeta,
+  clipKind, isPlaceholderTitle, kindFromMeta, drainSummary,
 } from "./clips.js";
 import {
   DEFAULT_CATEGORIES, OTHER, OTHER_COLOR, allCategoryNames, categoryColor,
@@ -31,6 +31,12 @@ const P = {
 };
 const SERIF = "Georgia, 'Times New Roman', serif";
 const SANS = "system-ui, -apple-system, sans-serif";
+
+// iOS PWA safe areas — index.html sets viewport-fit=cover, so we own the
+// notch strip and the home-indicator strip. Every edge-pinned surface pads
+// by these (the same treatment Read Later's header and sheets got).
+const SAFE_TOP = "env(safe-area-inset-top, 0px)";
+const SAFE_BOTTOM = "env(safe-area-inset-bottom, 0px)";
 
 // ── Tiny icon kit (inline SVG paths, stroke style) ──────────────────────────
 const ICONS = {
@@ -154,7 +160,7 @@ function AuthScreen({ onSkip }) {
     <div style={{
       background: P.bg, minHeight: "100dvh", color: P.cream, fontFamily: SANS,
       display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
-      padding: "24px 20px",
+      padding: `calc(${SAFE_TOP} + 24px) 20px calc(${SAFE_BOTTOM} + 24px)`,
     }}>
       <FlipCards size={84} />
       <div style={{ width: "100%", maxWidth: 380, marginTop: 18 }}>
@@ -282,7 +288,7 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 42px", borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 42px)`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 18px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
@@ -372,7 +378,7 @@ function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", zIndex: 140,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 40px", borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
@@ -595,7 +601,7 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 130,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 40px", borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
         <span style={{ fontWeight: 700, fontSize: 16, fontFamily: SERIF, color: P.brass, display: "block", marginBottom: 12 }}>
@@ -839,7 +845,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
 
       {/* Chrome — brass on black, wrapped around the players, never over them */}
       <div style={{
-        position: "fixed", top: 0, left: 0, right: 0, padding: "12px 14px",
+        position: "fixed", top: 0, left: 0, right: 0, padding: `calc(${SAFE_TOP} + 12px) 14px 12px`,
         display: "flex", alignItems: "center", justifyContent: "space-between",
         pointerEvents: "none", fontFamily: SANS,
       }}>
@@ -857,7 +863,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
       </div>
 
       <div style={{
-        position: "fixed", left: 0, right: 0, bottom: 0, padding: "10px 14px 26px",
+        position: "fixed", left: 0, right: 0, bottom: 0, padding: `10px 14px calc(${SAFE_BOTTOM} + 26px)`,
         display: "flex", alignItems: "center", gap: 8, fontFamily: SANS,
         background: "linear-gradient(180deg, transparent, rgba(0,0,0,0.55))", pointerEvents: "none",
       }}>
@@ -962,7 +968,7 @@ function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.78)", zIndex: 145,
       display: "flex", flexDirection: "column", justifyContent: "flex-end", fontFamily: SANS,
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: "20px 20px 40px", borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
@@ -1094,6 +1100,7 @@ export default function App() {
   const [pickerFor, setPickerFor] = useState(null); // clip id being recategorized from the shelf
   const [swipe, setSwipe] = useState(null); // {ids, startIndex} — snapshot so the feed can't reshuffle underfoot
   const [undo, setUndo] = useState(null); // {clip, at}
+  const [inboxNote, setInboxNote] = useState(null); // what the last Shortcut drain did
   const [session, setSession] = useState(null);
   const [authSkipped, setAuthSkipped] = useState(() => localStorage.getItem("mu_skip_login") === "1");
   const [showAccount, setShowAccount] = useState(false);
@@ -1137,7 +1144,9 @@ export default function App() {
   // — Shortcut inbox drain —
   // URLs the iOS Shortcut dropped into mu_inbox while we were away become real
   // clips here (metadata fetched client-side), then their inbox rows go away.
-  // Harmless no-op until schema.sql's inbox tables exist.
+  // Harmless no-op until schema.sql's inbox tables exist. Every drained row
+  // is accounted for in a toast — a save the Shortcut said "worked" must
+  // never vanish without the shelf saying what became of it.
   const drainInbox = useCallback(async (uidVal) => {
     if (!supabase || !uidVal) return;
     try {
@@ -1146,12 +1155,24 @@ export default function App() {
         .order("created_at", { ascending: true }).limit(50);
       if (error || !data || !data.length) return;
       const added = [];
+      let dupes = 0, unread = 0, sampleUrl = null;
       for (const row of data) {
-        const hit = findClipUrl(row.url);
+        let hit = findClipUrl(row.url);
+        // TikTok share links (tiktok.com/t/…, vm.…) carry no playable id —
+        // resolve to the canonical /video|photo/ URL up front when mu_resolve
+        // is installed, so dedupe and metadata see the real clip. Resolve
+        // failure keeps the short link; the per-run repair pass retries.
+        if (hit && hit.platform === "tiktok" && !hit.videoId) {
+          const resolved = await resolveShortLink(hit.url);
+          const canon = resolved ? parseClipUrl(resolved) : null;
+          if (canon && canon.videoId) hit = canon;
+        }
         if (hit) {
           const already = stateRef.current.clips.concat(added).some((c) =>
             c.url === hit.url || (hit.videoId && c.videoId === hit.videoId && c.platform === hit.platform));
-          if (!already) {
+          if (already) {
+            dupes++;
+          } else {
             let meta = { title: null, creator: null, thumb: fallbackThumb(hit), videoId: hit.videoId, unavailable: false };
             try { meta = await fetchClipMeta(hit); } catch { /* placeholder metadata is fine */ }
             added.push({
@@ -1165,10 +1186,15 @@ export default function App() {
               savedAt: new Date().toISOString(), watchedAt: null,
             });
           }
+        } else {
+          unread++;
+          if (!sampleUrl) sampleUrl = row.url;
         }
         await supabase.from("mu_inbox").delete().eq("id", row.id);
       }
       if (added.length) setClips((cl) => [...added, ...cl]);
+      const note = drainSummary({ added: added.length, dupes, unread, sampleUrl });
+      if (note) setInboxNote(note);
     } catch { /* inbox not installed yet — schema.sql pending */ }
   }, []);
 
@@ -1239,6 +1265,11 @@ export default function App() {
     const t = setTimeout(() => setUndo(null), 6000);
     return () => clearTimeout(t);
   }, [undo]);
+  useEffect(() => {
+    if (!inboxNote) return;
+    const t = setTimeout(() => setInboxNote(null), 9000);
+    return () => clearTimeout(t);
+  }, [inboxNote]);
 
   const recatClip = (id, name) => {
     setClips((cl) => cl.map((c) => (c.id === id ? { ...c, category: name } : c)));
@@ -1420,7 +1451,7 @@ export default function App() {
 
       {/* Header */}
       <header style={{
-        padding: "18px 18px 0", display: "flex", alignItems: "center", gap: 10,
+        padding: `calc(${SAFE_TOP} + 18px) 18px 0`, display: "flex", alignItems: "center", gap: 10,
         maxWidth: 720, margin: "0 auto",
       }}>
         <h1 style={{ margin: 0, fontSize: 24, fontFamily: SERIF, color: P.brass, letterSpacing: "0.5px", flex: 1 }}>
@@ -1481,7 +1512,7 @@ export default function App() {
       </div>
 
       {/* Shelf */}
-      <main style={{ padding: "12px 18px 90px", maxWidth: 720, margin: "0 auto" }}>
+      <main style={{ padding: `12px 18px calc(${SAFE_BOTTOM} + 90px)`, maxWidth: 720, margin: "0 auto" }}>
         {filtered.length === 0 ? (
           <div style={{ textAlign: "center", padding: "64px 20px", color: P.muted }}>
             <FlipCards />
@@ -1526,7 +1557,7 @@ export default function App() {
       {/* Crank it — enter the feed on whatever's filtered */}
       {filtered.length > 0 && (
         <button onClick={() => openSwipe(filtered[0].id)} style={{
-          position: "fixed", bottom: 22, left: "50%", transform: "translateX(-50%)",
+          position: "fixed", bottom: `calc(${SAFE_BOTTOM} + 22px)`, left: "50%", transform: "translateX(-50%)",
           background: P.brass, color: P.bg, border: "none", borderRadius: 999,
           padding: "13px 26px", fontWeight: 800, fontSize: 14.5, cursor: "pointer",
           display: "flex", alignItems: "center", gap: 8, fontFamily: "inherit",
@@ -1539,7 +1570,7 @@ export default function App() {
       {/* Undo toast */}
       {undo && (
         <div style={{
-          position: "fixed", bottom: 80, left: "50%", transform: "translateX(-50%)",
+          position: "fixed", bottom: `calc(${SAFE_BOTTOM} + 80px)`, left: "50%", transform: "translateX(-50%)",
           background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 12,
           padding: "10px 14px", display: "flex", alignItems: "center", gap: 12, zIndex: 105,
           boxShadow: "0 6px 20px rgba(0,0,0,0.5)",
@@ -1549,6 +1580,24 @@ export default function App() {
             background: "none", border: "none", color: P.brass, fontWeight: 700,
             fontSize: 13, cursor: "pointer", fontFamily: "inherit",
           }}>Undo</button>
+        </div>
+      )}
+
+      {/* Shortcut drain toast — what just arrived (or didn't, and why) */}
+      {inboxNote && (
+        <div style={{
+          position: "fixed", bottom: `calc(${SAFE_BOTTOM} + ${undo ? 130 : 80}px)`, left: "50%",
+          transform: "translateX(-50%)", width: "max-content", maxWidth: "calc(100vw - 36px)",
+          background: P.surfaceHi, border: `1px solid ${P.brass}55`, borderRadius: 12,
+          padding: "10px 14px", display: "flex", alignItems: "center", gap: 12, zIndex: 106,
+          boxShadow: "0 6px 20px rgba(0,0,0,0.5)",
+        }}>
+          <span style={{ fontSize: 13, color: P.cream }}>🎞️ {inboxNote}</span>
+          <button onClick={() => setInboxNote(null)} aria-label="Dismiss" style={{
+            background: "none", border: "none", cursor: "pointer", padding: 2, display: "flex",
+          }}>
+            <Ico d={ICONS.x} color={P.muted} size={14} />
+          </button>
         </div>
       )}
 

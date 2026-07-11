@@ -103,6 +103,20 @@ const clips = await import(join(APP, "src/clips.js"));
   ok("landscape dims prove nothing (yt reports 200×113 even for Shorts)", land.kindHint === null);
   const sq = await clips.fetchClipMeta({ platform: "youtube", videoId: "a", url: "u" }, dimStub(100, 100));
   ok("square/missing dims hint nothing", sq.kindHint === null);
+
+  // — drainSummary: the Shortcut drain must never finish silently —
+  const d = clips.drainSummary;
+  ok("drain: nothing → null", d({}) === null && d() === null);
+  ok("drain: arrivals counted", d({ added: 2 }) === "2 clips arrived from your Shortcut");
+  ok("drain: singular clip", d({ added: 1 }) === "1 clip arrived from your Shortcut");
+  ok("drain: duplicate named", d({ dupes: 1 }) === "1 already on your shelf");
+  ok("drain: unreadable link names the host",
+    d({ unread: 1, sampleUrl: "https://example.com/x" }).includes("couldn't be read as a clip") &&
+    d({ unread: 1, sampleUrl: "https://example.com/x" }).includes("example.com"));
+  ok("drain: unparseable sample url still reports", d({ unread: 2, sampleUrl: "::" }) === "2 links couldn't be read as a clip");
+  ok("drain: mixed outcomes joined",
+    d({ added: 1, dupes: 1 }).includes("arrived from your Shortcut") &&
+    d({ added: 1, dupes: 1 }).includes("1 already on your shelf"));
 }
 
 // ── 2. categories.js — one bucket per clip ───────────────────────────────────
@@ -177,8 +191,11 @@ const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
 console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
-ok("build stamp present", bundle.includes("mutoscope build 3"));
+ok("build stamp present", bundle.includes("mutoscope build 4"));
 ok("retro palette baked, brass-era brown gone", bundle.includes("#0F1E20") && !bundle.includes("#16120C"));
+ok("safe-area spacers baked (notch + home indicator)",
+  bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom"));
+ok("shortcut drain reports itself", bundle.includes("arrived from your Shortcut"));
 
 async function boot({ search = "", preload = null, skipLogin = true, fetchStub = null } = {}) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {

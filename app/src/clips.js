@@ -119,6 +119,24 @@ export function findClipUrl(text) {
   return null;
 }
 
+// One honest sentence about what an inbox drain just did — the Shortcut path
+// used to be silent, so a working save and a swallowed one looked identical
+// ("it acted like it worked but nothing showed up", 2026-07-11). Returns null
+// only when there is truly nothing to report.
+export function drainSummary({ added = 0, dupes = 0, unread = 0, sampleUrl = null } = {}) {
+  const parts = [];
+  if (added) parts.push(`${added} clip${added === 1 ? "" : "s"} arrived from your Shortcut`);
+  if (dupes) parts.push(`${dupes} already on your shelf`);
+  if (unread) {
+    let tail = `${unread} link${unread === 1 ? "" : "s"} couldn't be read as a clip`;
+    if (sampleUrl) {
+      try { tail += ` (${new URL(sampleUrl).hostname})`; } catch { /* keep it short */ }
+    }
+    parts.push(tail);
+  }
+  return parts.length ? parts.join(" · ") : null;
+}
+
 // Embed player URLs — Option C, the official players, tuned for the pager:
 // autoplay muted (browser policy requires muted autoplay anyway), looping,
 // inline on iOS.

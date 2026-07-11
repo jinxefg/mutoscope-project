@@ -1,7 +1,7 @@
 # Mutoscope — Concept
 
 > Home: `projects/mutoscope/` (renamed from `projects/shortform/` when the name landed, 2026-07-10).
-> Status: **v0 BUILT + LIVE at https://jinxefg.github.io/mutoscope/ (2026-07-10, her "go").**
+> Status: **Build 3 LIVE at https://jinxefg.github.io/mutoscope/ (2026-07-11): retro palette, Shorts/Videos shelves, real titles, Steps → Read Later.**
 > App in `app/`; accounts/sync/share-Shortcut code shipped but dormant until her Supabase
 > project exists (`app/supabase/SETUP.md`); GitHub repo pending her creation (PAT 403).
 > The name: the 1895 flip-card machine — one viewer, cranking through short looping films. It IS this app, 130 years early. Availability pass was search-level only; full trademark diligence before any domain/store spend.
@@ -46,6 +46,9 @@ They still share DNA under the hood: save-a-link, categorize, sync. The bones ar
 | 2026-07-10 | **Watched = soft signal, never a mover/deleter.** Dwell (played to near-end) marks a "watched" badge; watched clips stay in place. Optional **unwatched filter** = a private catch-up feed. Nothing auto-sinks or auto-vanishes. | Allysa ("lets do your take") |
 | 2026-07-10 | **Shelf-until-deleted.** No auto-archive. Delete is the only removal — kept frictionless (one-swipe). Junk solved by *easy removal*, not an algorithm. Optional periodic "tidy" pass (oldest never-watched → keep/toss) if the shelf gets big. Resurface/shuffle mode **parked**. | Allysa ("lets do your take") |
 | 2026-07-10 | **Accounts in v0** (not local-first-first). Supabase Auth, reusing the Read Later / Marginalia pattern: magic link + password + Google; **Apple parked** (needs the $99 acct she's skipping). | Allysa ("we need an account setup") |
+| 2026-07-11 | **Shorts and longer Videos are separate shelves, never mixed.** `kind` on every clip; /shorts/ links = Shorts, watch/youtu.be = Videos; TikTok always a short. Manual shelf override in the notes sheet (classification is honest, not psychic). | Allysa ("break it into shorts and videos... not mixed in with shorts") |
+| 2026-07-11 | **Retro palette, no brown.** Deep-teal ink + marquee gold + technicolor pops replaced the brass-on-brown v0 look. | Allysa ("more retro colors. Not so much brown") |
+| 2026-07-11 | **Steps & notes per clip.** TikTok captions inline; YouTube descriptions via `mu_meta` RPC (server-side, one paste). "Send to Read Later" writes the steps into `rl_sync` in Read Later's own item shape — same Supabase project, same login, so it lands on her other shelf. | Allysa ("transcription of steps... sent to read later or opened") |
 
 ## Product shape
 

@@ -117,6 +117,49 @@ const clips = await import(join(APP, "src/clips.js"));
   ok("drain: mixed outcomes joined",
     d({ added: 1, dupes: 1 }).includes("arrived from your Shortcut") &&
     d({ added: 1, dupes: 1 }).includes("1 already on your shelf"));
+
+  // — dedupeClips: overlapping drains doubled shelves; the sweep heals them —
+  const dd = clips.dedupeClips;
+  const mk = (over) => ({
+    id: "x", url: "https://www.tiktok.com/@u/video/9", platform: "tiktok", videoId: "9",
+    title: "TikTok", creator: null, thumb: null, category: "Other",
+    savedAt: "2026-07-11T16:00:00Z", watchedAt: null, ...over,
+  });
+  ok("dedupe: clean shelf untouched", (() => {
+    const r = dd([mk({ id: "a" }), mk({ id: "b", videoId: "10", url: "u2" })]);
+    return r.removed === 0 && r.clips.length === 2;
+  })());
+  ok("dedupe: same videoId collapses even with different urls", (() => {
+    const r = dd([mk({ id: "a", url: "https://www.tiktok.com/t/Zshort/" }), mk({ id: "b" })]);
+    return r.removed === 1 && r.clips.length === 1;
+  })());
+  ok("dedupe: richest copy wins (real title over placeholder)", (() => {
+    const r = dd([mk({ id: "a" }), mk({ id: "b", title: "Real Name", thumb: "t.jpg" })]);
+    return r.clips[0].id === "b" && r.clips[0].title === "Real Name";
+  })());
+  ok("dedupe: watched state and earliest save survive the merge", (() => {
+    const r = dd([
+      mk({ id: "a", title: "Real", watchedAt: null, savedAt: "2026-07-11T16:00:00Z" }),
+      mk({ id: "b", watchedAt: "2026-07-11T16:05:00Z", savedAt: "2026-07-10T12:00:00Z" }),
+    ]);
+    return r.clips[0].watchedAt === "2026-07-11T16:05:00Z" && r.clips[0].savedAt === "2026-07-10T12:00:00Z";
+  })());
+  ok("dedupe: a real category beats Other", (() => {
+    const r = dd([mk({ id: "a", title: "Real" }), mk({ id: "b", category: "Recipes" })]);
+    return r.clips[0].category === "Recipes";
+  })());
+  ok("dedupe: null-id clips key by url (different urls stay separate)", (() => {
+    const r = dd([
+      mk({ id: "a", videoId: null, url: "https://www.tiktok.com/t/Zaaa/" }),
+      mk({ id: "b", videoId: null, url: "https://www.tiktok.com/t/Zbbb/" }),
+    ]);
+    return r.removed === 0 && r.clips.length === 2;
+  })());
+  ok("dedupe: idempotent", (() => {
+    const once = dd([mk({ id: "a" }), mk({ id: "b" }), mk({ id: "c" })]);
+    const twice = dd(once.clips);
+    return once.removed === 2 && twice.removed === 0;
+  })());
 }
 
 // ── 2. categories.js — one bucket per clip ───────────────────────────────────
@@ -196,6 +239,7 @@ ok("retro palette baked, brass-era brown gone", bundle.includes("#0F1E20") && !b
 ok("safe-area spacers baked (notch + home indicator)",
   bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom"));
 ok("shortcut drain reports itself", bundle.includes("arrived from your Shortcut"));
+ok("duplicate sweep baked", bundle.includes("tidied") && bundle.includes("duplicate save"));
 
 async function boot({ search = "", preload = null, skipLogin = true, fetchStub = null } = {}) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
@@ -435,6 +479,19 @@ if (keysBaked) {
   const stored = JSON.parse(window.localStorage.getItem("mu_clips"));
   ok("refresh pass fills the real title", stored[0].title === "Real Title At Last");
   ok("refresh pass files old shorts-coerced saves as shorts", stored[0].kind === "short");
+}
+
+{
+  // A shelf the old drain doubled tidies itself at boot and says so.
+  const seed = JSON.stringify([
+    { id: "d1", url: "https://www.tiktok.com/@u/video/777", platform: "tiktok", videoId: "777", title: "Real Title", creator: "c", thumb: "t.jpg", category: "Recipes", savedAt: "2026-07-11T16:00:00Z", watchedAt: null, kind: "short" },
+    { id: "d2", url: "https://www.tiktok.com/@u/video/777", platform: "tiktok", videoId: "777", title: "TikTok", creator: null, thumb: null, category: "Other", savedAt: "2026-07-11T16:00:30Z", watchedAt: null, kind: "short" },
+  ]);
+  const { window, doc } = await boot({ preload: { mu_clips: seed } });
+  await new Promise((r) => setTimeout(r, 300));
+  const stored = JSON.parse(window.localStorage.getItem("mu_clips"));
+  ok("boot sweep collapses doubled saves", stored.length === 1 && stored[0].title === "Real Title");
+  ok("sweep announces itself", doc.body.textContent.includes("tidied 1 duplicate save"));
 }
 
 console.log(`\n${passed}/${passed + failed} checks passed`);

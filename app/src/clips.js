@@ -119,6 +119,52 @@ export function findClipUrl(text) {
   return null;
 }
 
+// Two saves of the same clip = one clip. Key: platform+videoId when the id
+// is known (the canonical identity), else the exact URL. Duplicates crept in
+// when overlapping inbox drains both claimed the same row ("it saves each
+// video twice", 2026-07-11) — this pass heals shelves that already doubled,
+// and keeps healing after cross-device sync unions two copies. Keeps the
+// richest copy (real title beats placeholder, then thumb), fills its gaps
+// from the losers (creator, watched state, a real category, notes), and
+// keeps the earliest savedAt so age stays honest. Idempotent.
+export function dedupeClips(list) {
+  const key = (c) => (c.videoId ? `${c.platform}:${c.videoId}` : `u:${c.url}`);
+  const groups = new Map();
+  for (const c of list) {
+    const k = key(c);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(c);
+  }
+  let removed = 0;
+  const out = [];
+  for (const c of list) {
+    const k = key(c);
+    const g = groups.get(k);
+    if (!g) continue; // group already emitted at its first position
+    groups.delete(k);
+    if (g.length === 1) { out.push(c); continue; }
+    removed += g.length - 1;
+    const score = (x) => (isPlaceholderTitle(x.title) ? 0 : 2) + (x.thumb ? 1 : 0);
+    const keep = [...g].sort((a, b) =>
+      score(b) - score(a) || new Date(a.savedAt || 0) - new Date(b.savedAt || 0))[0];
+    const merged = { ...keep };
+    for (const x of g) {
+      if (x === keep) continue;
+      if (isPlaceholderTitle(merged.title) && !isPlaceholderTitle(x.title)) merged.title = x.title;
+      if (!merged.creator && x.creator) merged.creator = x.creator;
+      if (!merged.thumb && x.thumb) merged.thumb = x.thumb;
+      if (!merged.watchedAt && x.watchedAt) merged.watchedAt = x.watchedAt;
+      if (!merged.notes && x.notes) merged.notes = x.notes;
+      if ((!merged.category || merged.category === "Other") && x.category && x.category !== "Other") {
+        merged.category = x.category;
+      }
+      if (x.savedAt && (!merged.savedAt || x.savedAt < merged.savedAt)) merged.savedAt = x.savedAt;
+    }
+    out.push(merged);
+  }
+  return { clips: out, removed };
+}
+
 // One honest sentence about what an inbox drain just did — the Shortcut path
 // used to be silent, so a working save and a swallowed one looked identical
 // ("it acted like it worked but nothing showed up", 2026-07-11). Returns null

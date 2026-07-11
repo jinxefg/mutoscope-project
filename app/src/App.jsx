@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import {
   parseClipUrl, findClipUrl, embedUrl, fetchClipMeta, fallbackThumb, PLATFORMS,
-  clipKind, isPlaceholderTitle, kindFromMeta, drainSummary,
+  clipKind, isPlaceholderTitle, kindFromMeta, drainSummary, dedupeClips,
 } from "./clips.js";
 import {
   DEFAULT_CATEGORIES, OTHER, OTHER_COLOR, allCategoryNames, categoryColor,
@@ -818,6 +818,9 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
                 height: "100dvh", scrollSnapAlign: "start", scrollSnapStop: "always",
                 position: "relative", display: "flex", alignItems: "center", justifyContent: "center",
                 background: "#000",
+                // Keep the video clear of the camera notch and the home
+                // indicator — the slide's own black shows through the strips.
+                padding: `${SAFE_TOP} 0 ${SAFE_BOTTOM}`,
               }}>
               {src ? (
                 <iframe title={clip.title} src={src} allowFullScreen
@@ -1147,8 +1150,10 @@ export default function App() {
   // Harmless no-op until schema.sql's inbox tables exist. Every drained row
   // is accounted for in a toast — a save the Shortcut said "worked" must
   // never vanish without the shelf saying what became of it.
+  const drainBusy = useRef(false);
   const drainInbox = useCallback(async (uidVal) => {
-    if (!supabase || !uidVal) return;
+    if (!supabase || !uidVal || drainBusy.current) return;
+    drainBusy.current = true;
     try {
       const { data, error } = await supabase
         .from("mu_inbox").select("id,url").eq("user_id", uidVal)
@@ -1157,6 +1162,14 @@ export default function App() {
       const added = [];
       let dupes = 0, unread = 0, sampleUrl = null;
       for (const row of data) {
+        // Claim the row BEFORE any slow work — the delete is the lock. iOS
+        // fires visibilitychange repeatedly on resume, and a second device
+        // can be draining the same inbox: whoever's delete lands first owns
+        // the row; everyone else gets zero rows back and skips. (Deleting
+        // after the metadata fetch left a seconds-wide window where two
+        // drains both saw the row — every Shortcut save landed twice.)
+        const claim = await supabase.from("mu_inbox").delete().eq("id", row.id).select("id");
+        if (claim.error || !claim.data || !claim.data.length) continue;
         let hit = findClipUrl(row.url);
         // TikTok share links (tiktok.com/t/…, vm.…) carry no playable id —
         // resolve to the canonical /video|photo/ URL up front when mu_resolve
@@ -1190,13 +1203,25 @@ export default function App() {
           unread++;
           if (!sampleUrl) sampleUrl = row.url;
         }
-        await supabase.from("mu_inbox").delete().eq("id", row.id);
       }
       if (added.length) setClips((cl) => [...added, ...cl]);
       const note = drainSummary({ added: added.length, dupes, unread, sampleUrl });
       if (note) setInboxNote(note);
     } catch { /* inbox not installed yet — schema.sql pending */ }
+    finally { drainBusy.current = false; }
   }, []);
+
+  // — duplicate sweep —
+  // Heals shelves the pre-claim drain already doubled, and keeps healing if
+  // cross-device sync ever unions two copies of one clip. Idempotent, so the
+  // re-render it causes passes straight through.
+  useEffect(() => {
+    if (!loaded || !clips.length) return;
+    const { clips: cleaned, removed } = dedupeClips(clips);
+    if (!removed) return;
+    setClips(cleaned);
+    setInboxNote(`tidied ${removed} duplicate save${removed === 1 ? "" : "s"}`);
+  }, [clips, loaded]);
 
   // — sync engine —
   const runFullSync = useCallback(async () => {

@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 
 // Greppable on the served bundle — how a deploy is verified live.
-window.__MUTO_BUILD = "mutoscope build 5";
+window.__MUTO_BUILD = "mutoscope build 6";
 
 createRoot(document.getElementById("root")).render(<App />);
 

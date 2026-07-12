@@ -240,6 +240,95 @@ $$;
 grant execute on function public.mu_meta(text) to authenticated;
 revoke execute on function public.mu_meta(text) from anon;
 
+-- ── Video transcripts (the checklist source) ─────────────────────────────────
+-- YouTube captions can't be read from a browser: the watch-page caption URLs
+-- are proof-of-origin gated (they answer an empty 200 to anyone else — the
+-- 2025 change that broke every client-side transcript reader). The InnerTube
+-- player endpoint asked as the ANDROID client still hands out caption-track
+-- URLs that fetch, verified live 2026-07-12. Both fetches happen here, from
+-- the same egress IP, so the token stays consistent.
+-- Track pick: a human-written track in the asked language beats auto-generated
+-- (asr) in that language beats anything else. Returns the raw timedtext XML —
+-- the app parses it (easier to test there than in SQL).
+-- (This block is idempotent and safe to paste on its own, same as mu_resolve.)
+
+create extension if not exists http with schema extensions;
+
+create or replace function public.mu_transcript(video_id text, lang text default 'en')
+returns jsonb
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+declare
+  resp extensions.http_response;
+  player jsonb;
+  tracks jsonb;
+  t jsonb;
+  pick jsonb;
+  best int := -1;
+  score int;
+begin
+  if auth.uid() is null then
+    raise exception 'not signed in';
+  end if;
+  if video_id is null or video_id !~ '^[A-Za-z0-9_-]{6,15}$' then
+    raise exception 'bad video id';
+  end if;
+  if lang is null or lang !~ '^[A-Za-z-]{2,10}$' then
+    lang := 'en';
+  end if;
+
+  resp := extensions.http_post(
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    jsonb_build_object(
+      'context', jsonb_build_object('client', jsonb_build_object(
+        'clientName', 'ANDROID',
+        'clientVersion', '20.10.38',
+        'androidSdkVersion', 30,
+        'hl', 'en')),
+      'videoId', video_id
+    )::text,
+    'application/json');
+  if resp.status <> 200 then
+    raise exception 'youtube answered %', resp.status;
+  end if;
+  begin
+    player := resp.content::jsonb;
+  exception when others then
+    raise exception 'unreadable player answer';
+  end;
+
+  tracks := player #> '{captions,playerCaptionsTracklistRenderer,captionTracks}';
+  if tracks is null or jsonb_typeof(tracks) <> 'array' or jsonb_array_length(tracks) = 0 then
+    return jsonb_build_object('status', 'none');
+  end if;
+
+  for t in select value from jsonb_array_elements(tracks) loop
+    score := 0;
+    if (t->>'languageCode') ilike lang || '%' then score := score + 2; end if;
+    if coalesce(t->>'kind', '') <> 'asr' then score := score + 1; end if;
+    if score > best then best := score; pick := t; end if;
+  end loop;
+
+  resp := extensions.http_get(pick->>'baseUrl');
+  if resp.status <> 200 or resp.content is null or length(resp.content) = 0 then
+    -- an empty 200 is the pot-gate answer — report it as no transcript
+    -- rather than pretending, so the app can say so honestly
+    return jsonb_build_object('status', 'none');
+  end if;
+
+  return jsonb_build_object(
+    'status', 'ok',
+    'lang', pick->>'languageCode',
+    'auto', coalesce(pick->>'kind', '') = 'asr',
+    'timedtext', resp.content
+  );
+end;
+$$;
+
+grant execute on function public.mu_transcript(text, text) to authenticated;
+revoke execute on function public.mu_transcript(text, text) from anon;
+
 -- ── Friends & sharing ────────────────────────────────────────────────────────
 -- Usernames, friend requests, and clip sharing live in their own paste:
 -- friends.sql (this directory) — self-contained and idempotent, same as the

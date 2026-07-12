@@ -195,3 +195,19 @@ the search results), Vignette (crowded), Flicknest (live TV site + media agency)
   as build 5: `supabase/friends.sql` (one idempotent paste) + `src/friends.js` + the
   Friends/Share sheets. Same message queued: auto-extracted steps + transcriptions, search,
   manually-sorted collections, pin-to-top + reorder, dark mode + safe-area polish.
+- 2026-07-12 — **Auto-extracted steps + transcriptions shipped** (Allysa: "Yeah let's do
+  it!" — the first queued item, pulled to the front). Build 6. The Steps & notes sheet
+  becomes three layers: **Steps** (a numbered, checkable checklist), **Transcript**, and
+  the raw **Description/Caption** as before. Extraction is **deterministic — no model
+  calls** (`src/steps.js`), which is what lets checked-off steps persist by index and ride
+  sync. Source precedence: the creator's own numbered/bulleted list in the description or
+  caption wins; else the video's transcript, cut at spoken sequence markers ("first",
+  "then", "after that"…) and labelled rough. Checked steps persist keyed to their source
+  so a recipe survives closing the app mid-bake. Transcripts are **YouTube-only**: browser
+  caption URLs are origin-gated (the 2025 change that broke client-side readers) and TikTok
+  serves bot shells, so a new `mu_transcript` RPC fetches captions server-side via the
+  InnerTube ANDROID player endpoint (verified live 2026-07-12) and caches them on the clip.
+  Degrades honestly: until the one-block `mu_transcript` paste lands, the Transcript layer
+  says so; the description/caption Steps path needs nothing new (`mu_meta` already pasted).
+  Folded in the queued **password-box fix** — the always-open password input now collapses
+  behind a quiet "Set/Change password" link, matching Marginalia. Checks 139 → 161.

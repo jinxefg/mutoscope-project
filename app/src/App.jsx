@@ -10,7 +10,8 @@ import {
 } from "./categories.js";
 import { loadClips, saveClips, loadCategories, saveCategories, loadKV, saveKV } from "./storage.js";
 import { supabase, syncConfigured, friendlyAuthError, resolveShortLink } from "./supabase.js";
-import { fetchVideoNotes, sendToReadLater } from "./handoff.js";
+import { fetchVideoNotes, fetchTranscript, sendToReadLater } from "./handoff.js";
+import { extractSteps, formatSteps } from "./steps.js";
 import {
   HANDLE_RULE, fetchSocial, claimUsername, sendFriendRequest, respondFriend,
   shareClip, fetchShares, clearShare, clipFromShare,
@@ -249,6 +250,13 @@ function AuthScreen({ onSkip }) {
 function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
   const [pw, setPw] = useState("");
   const [pwMsg, setPwMsg] = useState(null); // {ok, text}
+  // The password box collapses behind a quiet link, and stays collapsed once
+  // a password exists (the Marginalia treatment — an open input forever was
+  // the thing that looked off next to the other apps).
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwSet, setPwSet] = useState(() => {
+    try { return localStorage.getItem("mu_pw_set") === "1"; } catch { return false; }
+  });
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState(null);
   const [tokenErr, setTokenErr] = useState("");
@@ -281,7 +289,13 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
     const { error } = await supabase.auth.updateUser({ password: pw });
     setBusy(false);
     if (error) setPwMsg({ ok: false, text: friendlyAuthError(error) });
-    else { setPwMsg({ ok: true, text: "Password set — any device can sign in with it now." }); setPw(""); }
+    else {
+      setPwMsg({ ok: true, text: "Password set — any device can sign in with it now." });
+      setPw("");
+      setPwOpen(false);
+      setPwSet(true);
+      try { localStorage.setItem("mu_pw_set", "1"); } catch { /* ignore */ }
+    }
   };
 
   const rowBtn = {
@@ -320,18 +334,28 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
 
         <button onClick={onSyncNow} disabled={syncState.status === "syncing"} style={rowBtn}>Sync now</button>
 
-        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-          <input type="password" autoComplete="new-password" value={pw} placeholder="New password (6+)"
-            onChange={(e) => setPw(e.target.value)}
-            style={{
-              flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 12,
-              padding: "0 13px", color: P.cream, fontSize: 14, fontFamily: "inherit",
-            }} />
-          <button onClick={setPassword} disabled={busy || pw.length < 6}
-            style={{ ...rowBtn, width: "auto", padding: "13px 16px", opacity: busy || pw.length < 6 ? 0.6 : 1 }}>
-            {busy ? "…" : "Set password"}
+        {pwOpen ? (
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <input type="password" autoComplete="new-password" value={pw} placeholder="New password (6+)"
+              onChange={(e) => setPw(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && pw.length >= 6 && setPassword()}
+              style={{
+                flex: 1, background: P.surfaceHi, border: `1px solid ${P.border}`, borderRadius: 12,
+                padding: "0 13px", color: P.cream, fontSize: 14, fontFamily: "inherit",
+              }} />
+            <button onClick={setPassword} disabled={busy || pw.length < 6}
+              style={{ ...rowBtn, width: "auto", padding: "13px 16px", opacity: busy || pw.length < 6 ? 0.6 : 1 }}>
+              {busy ? "…" : "Set password"}
+            </button>
+          </div>
+        ) : (
+          <button onClick={() => { setPwOpen(true); setPwMsg(null); }} style={{
+            background: "none", border: "none", cursor: "pointer", color: P.muted,
+            fontSize: 12.5, padding: "10px 0 0", fontFamily: "inherit", textDecoration: "underline",
+          }}>
+            {pwSet ? "Change password" : "Set a password — sign in without email codes"}
           </button>
-        </div>
+        )}
         {pwMsg && <p style={{ color: pwMsg.ok ? P.brass : P.danger, fontSize: 12.5, margin: "8px 0 0" }}>{pwMsg.text}</p>}
 
         <div style={{ margin: "16px 0 0", padding: 14, borderRadius: 12, border: `1px dashed ${P.border}` }}>
@@ -1302,12 +1326,18 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
 }
 
 // ── Steps & notes sheet ──────────────────────────────────────────────────────
-// The how-to companion. TikTok captions are already saved on the clip (the
-// oEmbed title IS the caption); YouTube descriptions arrive server-side via
-// the mu_meta RPC — one SQL paste installs it, and until then the sheet says
-// so honestly. From here steps can be copied or sent to Read Later: both
-// apps share one Supabase project and one login, so the item simply appears
-// on the other shelf at its next sync.
+// The how-to companion, now in three layers:
+//   Steps — a numbered checklist pulled from whatever the clip offers, best
+//     source first: the creator's own numbered/bulleted list in the YouTube
+//     description or TikTok caption, else cut from the video's transcript at
+//     spoken sequence markers. Checked-off steps persist on the clip (and
+//     ride sync), so a recipe survives closing the app mid-bake.
+//   Transcript — the video's captions (auto-generated included), fetched
+//     server-side by the mu_transcript RPC and cached on the clip. YouTube
+//     only: TikTok exposes no captions anywhere a server can honestly reach.
+//   Description / Caption — the raw text, exactly as before.
+// Both RPCs live in schema.sql; until the paste lands the sheet says so
+// honestly. Copy and Send-to-Read-Later act on whichever layer is showing.
 const READ_LATER_URL = "https://jinxefg.github.io/read-later/";
 
 function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
@@ -1315,29 +1345,87 @@ function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
   const cached = isTikTok ? (clip.title || "") : (clip.notes != null ? clip.notes : null);
   const [state, setState] = useState(() =>
     cached != null ? { status: "ok", notes: cached } : { status: "loading" });
+  const cachedTx = clip.transcript || null; // {lang, auto, text} | {none: true}
+  const [txState, setTxState] = useState(() =>
+    isTikTok ? { status: "unsupported" }
+      : cachedTx ? (cachedTx.none ? { status: "none" } : { status: "ok", ...cachedTx })
+      : { status: "idle" });
+  const [view, setViewState] = useState(null); // null until steps settle, then "steps" | "transcript" | "notes"
   const [sendState, setSendState] = useState("idle"); // idle | busy | sent | failed
   const [copied, setCopied] = useState(false);
+  const dead = useRef(false);
+  useEffect(() => () => { dead.current = true; }, []);
 
   useEffect(() => {
     if (cached != null) return;
     if (!session || !supabase) { setState({ status: "signed-out" }); return; }
-    let dead = false;
     (async () => {
       const res = await fetchVideoNotes(supabase, clip);
-      if (dead) return;
+      if (dead.current) return;
       if (res.status === "ok") {
         setState({ status: "ok", notes: res.notes });
-        onCache(clip.id, res.notes, res.kind);
+        onCache(clip.id, { notes: res.notes, ...(res.kind ? { kind: res.kind } : {}) });
       } else setState(res);
     })();
-    return () => { dead = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const notes = state.status === "ok" ? state.notes : "";
+  const txText = txState.status === "ok" ? txState.text : null;
+  const extracted = useMemo(() => extractSteps({
+    description: isTikTok ? null : notes,
+    caption: isTikTok ? notes : null,
+    transcript: txText,
+  }), [isTikTok, notes, txText]);
+
+  const loadTranscript = useCallback(async () => {
+    setTxState({ status: "loading" });
+    const res = await fetchTranscript(supabase, clip);
+    if (dead.current) return;
+    setTxState(res);
+    if (res.status === "ok") {
+      onCache(clip.id, { transcript: { lang: res.lang, auto: res.auto, text: res.text } });
+    } else if (res.status === "none") {
+      // remember the empty answer so the sheet doesn't re-ask every open —
+      // "Check again" below re-asks on purpose (captions appear over time)
+      onCache(clip.id, { transcript: { none: true } });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clip.id, clip.videoId]);
+
+  // The magic path: description settled without a creator-written list →
+  // go get the transcript unprompted, so opening the sheet on a how-to
+  // lands on a checklist, not a button.
+  useEffect(() => {
+    if (isTikTok || txState.status !== "idle") return;
+    if (state.status === "loading") return;
+    if (extracted && extracted.source !== "transcript") return;
+    if (!session || !supabase) return;
+    loadTranscript();
+  }, [isTikTok, txState.status, state.status, extracted, session, loadTranscript]);
+
+  // Land on steps the moment there are steps, otherwise on the raw text —
+  // untouched, this follows the transcript arriving; one tap and the user
+  // drives instead.
+  const shownView = view || (extracted ? "steps" : "notes");
+
+  // Checked steps persist keyed to their source — if a better source shows
+  // up later (description → transcript never happens, but transcript →
+  // description can after a paste), stale checks don't misalign.
+  const done = clip.stepsDone && extracted && clip.stepsDone.src === extracted.source
+    ? clip.stepsDone.done : [];
+  const toggleStep = (i) => {
+    if (!extracted) return;
+    const next = done.includes(i) ? done.filter((x) => x !== i) : [...done, i];
+    onCache(clip.id, { stepsDone: { src: extracted.source, done: next } });
+  };
+
+  const copyText = shownView === "steps" && extracted ? formatSteps(extracted.steps)
+    : shownView === "transcript" ? (txText || "")
+    : notes;
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(notes);
+      await navigator.clipboard.writeText(copyText);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch { /* ignore */ }
@@ -1345,12 +1433,17 @@ function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
   const send = async () => {
     setSendState("busy");
     try {
-      await sendToReadLater(supabase, session.user.id, clip, notes);
+      await sendToReadLater(supabase, session.user.id, clip, copyText);
       setSendState("sent");
     } catch {
       setSendState("failed");
     }
   };
+
+  const sourceLine = !extracted ? null
+    : extracted.source === "description" ? "From the creator's description"
+    : extracted.source === "caption" ? "From the caption"
+    : `Cut from the ${txState.auto ? "auto-generated " : ""}transcript — rough edges expected`;
 
   const actBtn = (primary) => ({
     flex: 1, padding: "12px 0", borderRadius: 12, cursor: "pointer",
@@ -1378,13 +1471,130 @@ function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
           {clip.creator ? `${clip.creator} · ` : ""}{clip.title}
         </p>
 
+        {/* layer chips — only choices that exist get a chip */}
+        <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+          {[
+            ["steps", "Steps", !!extracted],
+            ["transcript", "Transcript", !isTikTok],
+            ["notes", isTikTok ? "Caption" : "Description", true],
+          ].filter(([, , show]) => show).map(([key, label]) => {
+            const active = shownView === key;
+            return (
+              <button key={key} onClick={() => setViewState(key)} style={{
+                background: active ? P.brassSoft : "transparent",
+                border: `1px solid ${active ? P.brass : P.border}`,
+                color: active ? P.brass : P.muted, borderRadius: 999, padding: "5px 12px",
+                fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+              }}>{label}</button>
+            );
+          })}
+        </div>
+
         {state.status === "loading" && (
           <div style={{ display: "flex", alignItems: "center", gap: 10, color: P.muted, fontSize: 13.5, padding: "18px 0" }}>
             <Spin color={P.brass} /> Fetching the description…
           </div>
         )}
 
-        {state.status === "ok" && (
+        {shownView === "steps" && extracted && (
+          <>
+            <p style={{ margin: "0 0 8px", color: P.mutedDeep, fontSize: 11.5 }}>{sourceLine}</p>
+            <div style={{
+              background: P.bg, border: `1px solid ${P.border}`, borderRadius: 12,
+              padding: "8px 6px", maxHeight: "42dvh", overflowY: "auto",
+            }}>
+              {extracted.steps.map((s, i) => {
+                const checked = done.includes(i);
+                return (
+                  <button key={i} onClick={() => toggleStep(i)} style={{
+                    display: "flex", gap: 10, alignItems: "flex-start", width: "100%",
+                    background: "none", border: "none", cursor: "pointer", textAlign: "left",
+                    padding: "7px 9px", fontFamily: "inherit",
+                  }}>
+                    <span aria-hidden style={{
+                      width: 20, height: 20, borderRadius: 999, flexShrink: 0, marginTop: 1,
+                      border: `1.5px solid ${checked ? P.brass : P.border}`,
+                      background: checked ? P.brassSoft : "transparent",
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                    }}>
+                      {checked && <Ico d={ICONS.check} color={P.brass} size={12} />}
+                    </span>
+                    <span style={{
+                      color: checked ? P.mutedDeep : P.cream, fontSize: 13.5, lineHeight: 1.55,
+                      textDecoration: checked ? "line-through" : "none", overflowWrap: "break-word", minWidth: 0,
+                    }}>
+                      <span style={{ color: P.brass, fontWeight: 700, marginRight: 6 }}>{i + 1}.</span>{s}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {done.length > 0 && (
+              <button onClick={() => onCache(clip.id, { stepsDone: null })} style={{
+                background: "none", border: "none", cursor: "pointer", color: P.mutedDeep,
+                fontSize: 11.5, padding: "6px 0 0", fontFamily: "inherit", textDecoration: "underline",
+              }}>
+                Uncheck all ({done.length}/{extracted.steps.length} done)
+              </button>
+            )}
+          </>
+        )}
+
+        {shownView === "transcript" && (
+          txState.status === "ok" ? (
+            <>
+              {txState.auto && (
+                <p style={{ margin: "0 0 8px", color: P.mutedDeep, fontSize: 11.5 }}>
+                  Auto-generated captions — punctuation is YouTube&apos;s problem, not yours
+                </p>
+              )}
+              <div style={{
+                background: P.bg, border: `1px solid ${P.border}`, borderRadius: 12,
+                padding: "14px 15px", maxHeight: "42dvh", overflowY: "auto",
+                color: P.cream, fontSize: 13.5, lineHeight: 1.65, whiteSpace: "pre-wrap",
+                overflowWrap: "break-word",
+              }}>{txState.text}</div>
+            </>
+          ) : txState.status === "loading" ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, color: P.muted, fontSize: 13.5, padding: "18px 0" }}>
+              <Spin color={P.brass} /> Fetching the transcript…
+            </div>
+          ) : txState.status === "none" ? (
+            <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
+              No captions on this video yet — YouTube usually auto-generates them within a day of upload.{" "}
+              <button onClick={loadTranscript} style={{
+                background: "none", border: "none", cursor: "pointer", color: P.brass,
+                fontSize: 13, padding: 0, fontFamily: "inherit", textDecoration: "underline",
+              }}>Check again</button>
+            </p>
+          ) : txState.status === "missing-rpc" ? (
+            <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
+              Transcript fetch isn&apos;t installed yet — it&apos;s the <code style={{ color: P.brass }}>mu_transcript</code> block
+              in <code style={{ color: P.brass }}>schema.sql</code>, the same one paste as <code style={{ color: P.brass }}>mu_meta</code>.
+            </p>
+          ) : txState.status === "signed-out" ? (
+            <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
+              Sign in to fetch transcripts — the lookup runs through your account.
+            </p>
+          ) : txState.status === "error" ? (
+            <p style={{ color: P.danger, fontSize: 13, lineHeight: 1.6, margin: "10px 0" }}>
+              Couldn&apos;t fetch the transcript{txState.error ? ` — ${txState.error}` : ""}.{" "}
+              <button onClick={loadTranscript} style={{
+                background: "none", border: "none", cursor: "pointer", color: P.brass,
+                fontSize: 13, padding: 0, fontFamily: "inherit", textDecoration: "underline",
+              }}>Try again</button>
+            </p>
+          ) : (
+            <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
+              <button onClick={loadTranscript} style={{
+                background: "none", border: "none", cursor: "pointer", color: P.brass,
+                fontSize: 13.5, padding: 0, fontFamily: "inherit", textDecoration: "underline",
+              }}>Fetch the transcript</button>
+            </p>
+          )
+        )}
+
+        {shownView === "notes" && state.status === "ok" && (
           notes.trim() ? (
             <div style={{
               background: P.bg, border: `1px solid ${P.border}`, borderRadius: 12,
@@ -1399,24 +1609,24 @@ function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
           )
         )}
 
-        {state.status === "missing-rpc" && (
+        {shownView === "notes" && state.status === "missing-rpc" && (
           <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
             Description fetch isn&apos;t installed yet — it&apos;s the <code style={{ color: P.brass }}>mu_meta</code> block
             at the end of <code style={{ color: P.brass }}>schema.sql</code>, one paste in the Supabase SQL editor.
           </p>
         )}
-        {state.status === "signed-out" && (
+        {shownView === "notes" && state.status === "signed-out" && (
           <p style={{ color: P.muted, fontSize: 13.5, lineHeight: 1.6, margin: "10px 0" }}>
             Sign in to fetch YouTube descriptions — the lookup runs through your account.
           </p>
         )}
-        {state.status === "error" && (
+        {shownView === "notes" && state.status === "error" && (
           <p style={{ color: P.danger, fontSize: 13, lineHeight: 1.6, margin: "10px 0" }}>
             Couldn&apos;t fetch the description{state.error ? ` — ${state.error}` : ""}.
           </p>
         )}
 
-        {state.status === "ok" && notes.trim() && (
+        {copyText.trim() && (
           <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
             <button onClick={copy} style={actBtn(false)}>{copied ? "Copied ✓" : "Copy"}</button>
             {session && sendState !== "sent" && (
@@ -1752,11 +1962,12 @@ export default function App() {
     setClips((cl) => cl.map((c) => (c.id === id && !c.watchedAt ? { ...c, watchedAt: new Date().toISOString() } : c)));
   }, []);
 
-  // A fetched description is worth keeping (it rides sync), and its canonical
-  // page knows the clip's true kind — a /shorts/ canonical beats any guess.
-  const cacheNotes = useCallback((id, notes, kind) => {
-    setClips((cl) => cl.map((c) =>
-      c.id === id ? { ...c, notes, ...(kind ? { kind } : {}) } : c));
+  // Anything the sheet fetches or the user checks off is worth keeping on
+  // the clip (it all rides sync): descriptions, transcripts, checked steps —
+  // and a description's canonical page knows the clip's true kind, so the
+  // patch may carry that too.
+  const patchClip = useCallback((id, patch) => {
+    setClips((cl) => cl.map((c) => (c.id === id ? { ...c, ...patch } : c)));
   }, []);
 
   // — metadata refresh —
@@ -2130,7 +2341,7 @@ export default function App() {
       {notesFor && (() => {
         const c = clips.find((x) => x.id === notesFor);
         return c ? (
-          <NotesSheet clip={c} session={session} onCache={cacheNotes}
+          <NotesSheet clip={c} session={session} onCache={patchClip}
             onSetKind={(id, k) => setClips((cl) => cl.map((x) => (x.id === id ? { ...x, kind: k } : x)))}
             onClose={() => setNotesFor(null)} />
         ) : null;

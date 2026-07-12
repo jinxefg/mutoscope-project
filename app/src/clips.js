@@ -155,6 +155,8 @@ export function dedupeClips(list) {
       if (!merged.thumb && x.thumb) merged.thumb = x.thumb;
       if (!merged.watchedAt && x.watchedAt) merged.watchedAt = x.watchedAt;
       if (!merged.notes && x.notes) merged.notes = x.notes;
+      if (!merged.transcript && x.transcript) merged.transcript = x.transcript;
+      if (!merged.stepsDone && x.stepsDone) merged.stepsDone = x.stepsDone;
       if ((!merged.category || merged.category === "Other") && x.category && x.category !== "Other") {
         merged.category = x.category;
       }

@@ -222,6 +222,59 @@ const handoff = await import(join(APP, "src/handoff.js"));
   const signedOut = { rpc: async () => ({ data: null, error: { message: "not signed in" } }) };
   ok("signed-out reported as signed-out", (await handoff.fetchVideoNotes(signedOut, clip)).status === "signed-out");
   ok("no client is signed-out too", (await handoff.fetchVideoNotes(null, clip)).status === "signed-out");
+
+  // fetchTranscript: YouTube-only, and maps the RPC's shape through parse.
+  const yt = { id: "y", platform: "youtube", videoId: "dQw4w9WgXcQ" };
+  const txClient = { rpc: async () => ({ data: { status: "ok", lang: "en", auto: true, timedtext: '<p t="0">first</p><p t="900">then this</p>' }, error: null }) };
+  const tx = await handoff.fetchTranscript(txClient, yt);
+  ok("transcript fetch parses timedtext to text", tx.status === "ok" && tx.auto === true && tx.text === "first then this");
+  ok("tiktok transcript is unsupported (no honest server path)", (await handoff.fetchTranscript(txClient, { platform: "tiktok", videoId: "1" })).status === "unsupported");
+  ok("youtube clip with no videoId is unsupported", (await handoff.fetchTranscript(txClient, { platform: "youtube" })).status === "unsupported");
+  const txNone = { rpc: async () => ({ data: { status: "none" }, error: null }) };
+  ok("no-captions answer reported as none", (await handoff.fetchTranscript(txNone, yt)).status === "none");
+  const txNoRpc = { rpc: async () => ({ data: null, error: { message: "Could not find the function public.mu_transcript in the schema cache" } }) };
+  ok("missing transcript RPC reported as missing-rpc", (await handoff.fetchTranscript(txNoRpc, yt)).status === "missing-rpc");
+  ok("transcript with no client is signed-out", (await handoff.fetchTranscript(null, yt)).status === "signed-out");
+}
+
+// ── 2b-steps. steps.js — turning a clip into a checklist ─────────────────────
+console.log("steps.js");
+const steps = await import(join(APP, "src/steps.js"));
+{
+  // decodeEntities + timedtext parsing (the transcript ingest path).
+  ok("entities decode (named, dec, hex)", steps.decodeEntities("a &amp; b &#39;c&#39; &#x2764;") === "a & b 'c' ❤");
+  const seg = steps.parseTimedtext('<p t="0" d="900">first up</p><p t="900">[Music]</p><p t="1800">then fold</p>');
+  ok("timedtext drops [Music]-style cues + empties", seg.length === 2 && seg[0].t === 0 && seg[1].text === "then fold");
+  const asr = steps.parseTimedtext('<p t="0"><s>then</s><s> mix</s></p>');
+  ok("asr word-nested <s> children flatten to a line", asr[0].text === "then mix");
+  ok("transcript text joins lines with spaces", steps.transcriptText(seg) === "first up then fold");
+
+  // structured extraction — creator-written lists win.
+  const numbered = steps.stepsFromStructured("Ingredients\n1. flour\n2. water\n3. bake at 450\nlink https://x.com");
+  ok("numbered list → ordered steps", numbered && numbered.length === 3 && numbered[0] === "flour" && numbered[2] === "bake at 450");
+  ok("a lone '1.' is not a list", steps.stepsFromStructured("1. just one thing here") === null);
+  const keycap = steps.stepsFromStructured("1️⃣ mix\n2️⃣ fold\n3️⃣ rest");
+  ok("emoji keycap digits parse as steps", keycap && keycap.length === 3 && keycap[1] === "fold");
+  const bullets = steps.stepsFromStructured("- soak beans\n- drain\n- simmer");
+  ok("bullets fall through when no numbers", bullets && bullets.length === 3 && bullets[0] === "soak beans");
+  ok("link-only / hashtag-only lines aren't steps", steps.stepsFromStructured("1. #food #recipe\n2. https://x.com") === null);
+
+  // transcript cutting — conservative, marker-driven.
+  const ribbon = "welcome back today were making bread first mix the flour and water then let it rest for an hour after that fold it gently and finally bake at 450 until golden";
+  const cut = steps.stepsFromTranscript(ribbon);
+  ok("transcript cuts at spoken markers (≥3)", cut && cut.length >= 3 && cut[0].startsWith("first"));
+  ok("too few markers → no checklist", steps.stepsFromTranscript("just talking with no signposts at all here") === null);
+
+  // extractSteps precedence: description > caption > transcript.
+  const both = steps.extractSteps({ description: "1. knead\n2. proof", transcript: ribbon });
+  ok("description beats transcript", both.source === "description" && both.steps[0] === "knead");
+  const capOnly = steps.extractSteps({ caption: "1. mix\n2. bake", transcript: ribbon });
+  ok("caption used when no description", capOnly.source === "caption");
+  const txOnly = steps.extractSteps({ description: "no list here just prose", transcript: ribbon });
+  ok("transcript is the fallback source", txOnly.source === "transcript");
+  ok("nothing extractable → null", steps.extractSteps({ description: "just a sentence", transcript: null }) === null);
+
+  ok("formatSteps numbers one per line", steps.formatSteps(["a", "b"]) === "1. a\n2. b");
 }
 
 // ── 2c. friends.js — usernames, requests, sharing ────────────────────────────
@@ -280,7 +333,7 @@ const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
 console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
-ok("build stamp present", bundle.includes("mutoscope build 5"));
+ok("build stamp present", bundle.includes("mutoscope build 6"));
 ok("retro palette baked, brass-era brown gone", bundle.includes("#0F1E20") && !bundle.includes("#16120C"));
 ok("safe-area spacers baked (notch + home indicator)",
   bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom"));

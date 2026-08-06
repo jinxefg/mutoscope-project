@@ -12,6 +12,7 @@ import { loadClips, saveClips, loadCategories, saveCategories, loadKV, saveKV } 
 import { supabase, syncConfigured, friendlyAuthError, resolveShortLink } from "./supabase.js";
 import { fetchVideoNotes, fetchTranscript, sendToReadLater } from "./handoff.js";
 import { extractSteps, formatSteps } from "./steps.js";
+import { matchesQuery } from "./search.js";
 import {
   HANDLE_RULE, fetchSocial, claimUsername, sendFriendRequest, respondFriend,
   shareClip, fetchShares, clearShare, clipFromShare,
@@ -61,6 +62,7 @@ const ICONS = {
   notes: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
   people: "M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-3.9 3.1-6 7-6s7 2.1 7 6M16.5 3.6a4 4 0 010 6.8M22 21c0-3-1.6-4.8-4.2-5.6",
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
+  search: "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4.35-4.35",
 };
 function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
   return (
@@ -1683,6 +1685,9 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [filter, setFilter] = useState("All");
   const [unwatchedOnly, setUnwatchedOnly] = useState(false);
+  const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef(null);
   // Shorts and longer videos are separate shelves — never mixed (Allysa,
   // 2026-07-11). The pick survives a relaunch.
   const [shelf, setShelfState] = useState(() => {
@@ -2064,18 +2069,39 @@ export default function App() {
   }, [clips, cats]);
 
   // — filtering —
+  const q = query.trim();
+  const anyFilter = filter !== "All" || unwatchedOnly || q !== "";
+  // Everything but the shelf split — the shared narrowing that both shelves'
+  // counts and the visible list run through.
+  const passesFilters = useCallback((c) => {
+    if (filter !== "All" && effectiveCategory(cats, c) !== filter) return false;
+    if (unwatchedOnly && c.watchedAt) return false;
+    if (q && !matchesQuery(c, cats, q)) return false;
+    return true;
+  }, [cats, filter, unwatchedOnly, q]);
+
+  // Raw totals per shelf — drives the empty-shelf copy below.
   const shelfCounts = useMemo(() => {
     const m = { short: 0, video: 0 };
     for (const c of clips) m[clipKind(c)]++;
     return m;
   }, [clips]);
 
-  const filtered = useMemo(() => {
-    let list = clips.filter((c) => clipKind(c) === shelf);
-    if (filter !== "All") list = list.filter((c) => effectiveCategory(cats, c) === filter);
-    if (unwatchedOnly) list = list.filter((c) => !c.watchedAt);
-    return list;
-  }, [clips, cats, shelf, filter, unwatchedOnly]);
+  // What the shelf tabs badge: totals normally, live match counts once
+  // anything's narrowing — so the tabs tell you the clip you're hunting is on
+  // the *other* shelf (Shorts and Videos never mix, so search must point
+  // across the split rather than reach across it).
+  const shelfBadges = useMemo(() => {
+    if (!anyFilter) return shelfCounts;
+    const m = { short: 0, video: 0 };
+    for (const c of clips) if (passesFilters(c)) m[clipKind(c)]++;
+    return m;
+  }, [clips, anyFilter, passesFilters, shelfCounts]);
+
+  const filtered = useMemo(
+    () => clips.filter((c) => clipKind(c) === shelf && passesFilters(c)),
+    [clips, shelf, passesFilters],
+  );
 
   const openSwipe = (clipId) => {
     const ids = filtered.map((c) => c.id);
@@ -2167,6 +2193,19 @@ export default function App() {
             {session && <span style={{ position: "absolute", top: 6, right: 6, width: 6, height: 6, borderRadius: 3, background: P.brass }} />}
           </button>
         )}
+        <button onClick={() => {
+          const next = !(searchOpen || q);
+          setSearchOpen(next);
+          if (!next) setQuery("");
+          else requestAnimationFrame(() => searchRef.current && searchRef.current.focus());
+        }} aria-label="Search" style={{
+          background: (searchOpen || q) ? P.brassSoft : P.surface,
+          border: `1px solid ${(searchOpen || q) ? P.brass : P.border}`, borderRadius: 12,
+          width: 38, height: 38, cursor: "pointer", display: "flex", alignItems: "center",
+          justifyContent: "center",
+        }}>
+          <Ico d={ICONS.search} color={(searchOpen || q) ? P.brass : P.muted} size={18} />
+        </button>
         <button onClick={() => setShowAdd(true)} aria-label="Save a clip" style={{
           background: P.brass, border: "none", borderRadius: 12, width: 38, height: 38,
           cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
@@ -2201,10 +2240,38 @@ export default function App() {
               border: `1px solid ${active ? P.brass : P.border}`,
               color: active ? P.brass : P.muted, fontWeight: 700, fontSize: 14.5,
               fontFamily: SERIF, letterSpacing: "0.5px",
-            }}>{label}{shelfCounts[k] ? ` · ${shelfCounts[k]}` : ""}</button>
+            }}>{label}{(anyFilter || shelfBadges[k]) ? ` · ${shelfBadges[k]}` : ""}</button>
           );
         })}
       </div>
+
+      {/* Search — free text over titles, the description/caption a step is cut
+          from, the transcript, creator, and category. Opens from the header. */}
+      {(searchOpen || q) && (
+        <div style={{ padding: "12px 18px 0", maxWidth: 720, margin: "0 auto" }}>
+          <div style={{
+            display: "flex", alignItems: "center", gap: 9, background: P.surface,
+            border: `1px solid ${q ? P.brass : P.border}`, borderRadius: 12, padding: "0 12px",
+          }}>
+            <Ico d={ICONS.search} color={q ? P.brass : P.mutedDeep} size={17} />
+            <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape") { setQuery(""); setSearchOpen(false); } }}
+              placeholder="Search titles, steps, transcripts…" autoCapitalize="none"
+              autoCorrect="off" spellCheck={false} style={{
+                flex: 1, background: "transparent", border: "none", color: P.cream,
+                fontSize: 15, fontFamily: "inherit", padding: "11px 0",
+              }} />
+            {q && (
+              <button onClick={() => { setQuery(""); searchRef.current && searchRef.current.focus(); }}
+                aria-label="Clear search" style={{
+                  background: "none", border: "none", cursor: "pointer", padding: 3, display: "flex",
+                }}>
+                <Ico d={ICONS.x} color={P.muted} size={15} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Filter bar — always visible, the "easier to look for" half */}
       <div style={{
@@ -2231,11 +2298,15 @@ export default function App() {
           <div style={{ textAlign: "center", padding: "64px 20px", color: P.muted }}>
             <FlipCards />
             <p style={{ fontFamily: SERIF, fontSize: 18, color: P.cream, margin: "18px 0 6px" }}>
-              {clips.length === 0 ? "The reel is empty" : "Nothing here"}
+              {clips.length === 0 ? "The reel is empty" : q ? "No matches" : "Nothing here"}
             </p>
             <p style={{ fontSize: 13.5, lineHeight: 1.6, maxWidth: 280, margin: "0 auto" }}>
               {clips.length === 0
                 ? "Save a Short or a TikTok worth keeping and it lands on this shelf — your feed, your categories, nobody's algorithm."
+                : q
+                  ? (shelfBadges[shelf === "video" ? "short" : "video"] > 0
+                    ? `Nothing on the ${shelf === "video" ? "Videos" : "Shorts"} shelf — but ${shelfBadges[shelf === "video" ? "short" : "video"]} on ${shelf === "video" ? "Shorts" : "Videos"}. Tap over to see ${shelfBadges[shelf === "video" ? "short" : "video"] === 1 ? "it" : "them"}.`
+                    : `Nothing matches “${q}” — searched titles, steps, transcripts, creators, and categories.`)
                 : unwatchedOnly ? "Everything in this view has been watched."
                 : shelfCounts[shelf] === 0
                   ? (shelf === "video"
@@ -2278,7 +2349,7 @@ export default function App() {
           display: "flex", alignItems: "center", gap: 8, fontFamily: "inherit",
           boxShadow: "0 6px 24px rgba(0,0,0,0.5)", zIndex: 100,
         }}>
-          <Ico d={ICONS.play} color={P.bg} size={16} /> Watch{filter !== "All" ? ` · ${filter}` : ""}{unwatchedOnly ? " · unwatched" : ""}
+          <Ico d={ICONS.play} color={P.bg} size={16} /> Watch{filter !== "All" ? ` · ${filter}` : ""}{unwatchedOnly ? " · unwatched" : ""}{q ? " · search" : ""}
         </button>
       )}
 

@@ -277,6 +277,45 @@ const steps = await import(join(APP, "src/steps.js"));
   ok("formatSteps numbers one per line", steps.formatSteps(["a", "b"]) === "1. a\n2. b");
 }
 
+// ── 2b-search. search.js — free text over a clip's own words ─────────────────
+console.log("search.js");
+const search = await import(join(APP, "src/search.js"));
+{
+  const CATS = [{ name: "Recipes", color: "#000" }, { name: "Workout", color: "#111" }];
+  const yt = {
+    platform: "youtube", title: "No-Knead Sourdough", creator: "Bread Ahead",
+    category: "Recipes", notes: "1. mix flour and water\n2. fold\n3. bake at 450",
+    transcript: { lang: "en", auto: true, text: "welcome back today we proof the dough overnight" },
+  };
+  const tt = { platform: "tiktok", title: "10-minute ab burner 🔥", creator: "@fitlys", category: "Workout" };
+
+  ok("haystack folds title/creator/category/notes/transcript, lowercased", (() => {
+    const h = search.searchHaystack(yt, CATS);
+    return h.includes("sourdough") && h.includes("bread ahead") && h.includes("recipes")
+      && h.includes("bake at 450") && h.includes("proof the dough") && h === h.toLowerCase();
+  })());
+  ok("empty query matches everything (search inactive)", search.matchesQuery(yt, CATS, "") && search.matchesQuery(tt, CATS, "  "));
+  ok("title match", search.matchesQuery(yt, CATS, "sourdough"));
+  ok("step/description word match (steps are cut from notes)", search.matchesQuery(yt, CATS, "fold") && search.matchesQuery(yt, CATS, "450"));
+  ok("transcript word match", search.matchesQuery(yt, CATS, "overnight"));
+  ok("creator match", search.matchesQuery(yt, CATS, "bread ahead"));
+  ok("category match", search.matchesQuery(tt, CATS, "workout"));
+  ok("case-insensitive", search.matchesQuery(yt, CATS, "SOURDOUGH"));
+  ok("multi-term is AND, not OR", search.matchesQuery(yt, CATS, "flour water") && !search.matchesQuery(yt, CATS, "flour trampoline"));
+  ok("tiktok caption lives in title and is searchable", search.matchesQuery(tt, CATS, "burner"));
+  ok("no false positive across clips", !search.matchesQuery(tt, CATS, "sourdough"));
+  ok("effaced category (deleted) reads as Other, not the stale name", (() => {
+    const orphan = { ...tt, category: "Ghost" };
+    return search.matchesQuery(orphan, CATS, "other") && !search.matchesQuery(orphan, CATS, "ghost");
+  })());
+  ok("empty answer transcript ({none}) contributes nothing, doesn't crash", (() => {
+    const c = { platform: "youtube", title: "quiet clip", transcript: { none: true } };
+    return search.matchesQuery(c, CATS, "quiet") && !search.matchesQuery(c, CATS, "none");
+  })());
+  ok("missing fields don't throw (fieldless clip is just its Other bucket)",
+    search.searchHaystack({}, CATS) === "other" && search.searchHaystack(null) === "");
+}
+
 // ── 2c. friends.js — usernames, requests, sharing ────────────────────────────
 console.log("friends.js");
 const friends = await import(join(APP, "src/friends.js"));
@@ -333,7 +372,7 @@ const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
 console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
-ok("build stamp present", bundle.includes("mutoscope build 6"));
+ok("build stamp present", bundle.includes("mutoscope build 7"));
 ok("retro palette baked, brass-era brown gone", bundle.includes("#0F1E20") && !bundle.includes("#16120C"));
 ok("safe-area spacers baked (notch + home indicator)",
   bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom"));
@@ -431,6 +470,53 @@ if (keysBaked) {
   undo.click();
   await new Promise((r) => setTimeout(r, 60));
   ok("undo restores the clip", JSON.parse(window.localStorage.getItem("mu_clips")).length === 2);
+}
+
+{
+  // Search: two shorts + one video, so we can prove it narrows within a
+  // shelf AND points across the split (Shorts and Videos never mix).
+  const seed = JSON.stringify([
+    { id: "s1", url: "https://www.youtube.com/shorts/aaaaaaaaa", platform: "youtube", videoId: "aaaaaaaaa", kind: "short", title: "Sourdough bread", creator: "c1", category: "Recipes", notes: "1. mix flour\n2. fold the dough", savedAt: "2026-07-09T00:00:00Z" },
+    { id: "s2", url: "https://www.youtube.com/shorts/ccccccccc", platform: "youtube", videoId: "ccccccccc", kind: "short", title: "Cat compilation", creator: "c2", category: "Funny", savedAt: "2026-07-08T00:00:00Z" },
+    { id: "v1", url: "https://www.youtube.com/watch?v=bbbbbbbbb", platform: "youtube", videoId: "bbbbbbbbb", kind: "video", title: "Trampoline workout", creator: "c3", category: "Workout", savedAt: "2026-07-07T00:00:00Z" },
+  ]);
+  const { doc, window } = await boot({ preload: { mu_clips: seed } });
+  const setVal = (el, v) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(el, v);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
+  const searchBtn = [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Search");
+  ok("search button in the header", !!searchBtn);
+  searchBtn.click();
+  await new Promise((r) => setTimeout(r, 40));
+  const box = [...doc.querySelectorAll("input")].find((i) => (i.placeholder || "").startsWith("Search titles"));
+  ok("search field opens", !!box);
+
+  setVal(box, "dough");
+  await new Promise((r) => setTimeout(r, 60));
+  ok("search hits the step/description text, narrows within the shelf",
+    doc.body.textContent.includes("Sourdough bread") && !doc.body.textContent.includes("Cat compilation"));
+
+  setVal(box, "trampoline");
+  await new Promise((r) => setTimeout(r, 60));
+  ok("no match on this shelf → 'No matches' with a cross-shelf pointer",
+    doc.body.textContent.includes("No matches") && doc.body.textContent.includes("1 on Videos"));
+  ok("shelf tabs badge live match counts while searching",
+    doc.body.textContent.includes("Shorts · 0") && doc.body.textContent.includes("Videos · 1"));
+
+  // Switch to the Videos shelf → the match is right there.
+  const vTab = [...doc.querySelectorAll("button")].find((b) => b.textContent.trim().startsWith("Videos"));
+  vTab.click();
+  await new Promise((r) => setTimeout(r, 60));
+  ok("the pointed-to shelf holds the match", doc.body.textContent.includes("Trampoline workout"));
+
+  // Clearing restores the full shelf and drops the badges back to totals.
+  const clearBtn = [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Clear search");
+  ok("clear button present with a query", !!clearBtn);
+  clearBtn.click();
+  await new Promise((r) => setTimeout(r, 60));
+  ok("clearing restores the shelf", doc.body.textContent.includes("Trampoline workout") && doc.body.textContent.includes("Videos · 1"));
 }
 
 {

@@ -372,8 +372,8 @@ const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
 console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
-ok("build stamp present", bundle.includes("mutoscope build 7"));
-ok("retro palette baked, brass-era brown gone", bundle.includes("#0F1E20") && !bundle.includes("#16120C"));
+ok("build stamp present", bundle.includes("mutoscope build 8"));
+ok("flipbook palette baked, retro teal gone", bundle.includes("#EDE4D3") && bundle.includes("#F06A28") && !bundle.includes("#0F1E20"));
 ok("safe-area spacers baked (notch + home indicator)",
   bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom"));
 ok("shortcut drain reports itself", bundle.includes("arrived from your Shortcut"));

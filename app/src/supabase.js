@@ -1,46 +1,34 @@
-// Supabase client — auth + cross-device sync live behind these two env vars.
-// When the vars are absent the app runs local-only: no login screen, no sync,
-// zero code changes needed to turn it on later (the Read Later pattern).
-import { createClient } from "@supabase/supabase-js";
+// Supabase REMOVED — interim local-only mode (2026-12-09, Allysa's call).
+//
+// The whole fleet is moving OFF Supabase (its free-tier auto-pause kept taking
+// the apps down). Until the PocketBase host is up, Mutoscope runs purely
+// local — no sign-in, no sync, no friends feed, no server-side resolver calls.
+// That's the path the app already took whenever the backend env vars were
+// absent; this module just makes it unconditional so a deploy can't re-point
+// at the dead host.
+//
+// syncConfigured is hard-false, so App.jsx never builds a sync engine, never
+// renders the login screen, and never makes a Supabase call. Nothing here
+// imports @supabase/supabase-js anymore.
+//
+// Reversing this is the PocketBase port (resolver RPCs become PB JS hook
+// routes): see projects/pocketbase-migration/MUTOSCOPE-PORT.md. The merge
+// engine in sync.js is untouched.
 
-const url = import.meta.env.VITE_SUPABASE_URL;
-const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+export const syncConfigured = false;
+export const supabase = null;
 
-export const syncConfigured = Boolean(url && key);
-
-export const supabase = syncConfigured
-  ? createClient(url, key, {
-      auth: {
-        // Magic-link redirects land with tokens in the URL hash —
-        // detectSessionInUrl picks them up and stores the session.
-        // supabase-js defaults to the implicit flow, which is the one that
-        // survives phone-mail-app link opens (the Marginalia lesson).
-        detectSessionInUrl: true,
-        persistSession: true,
-        autoRefreshToken: true,
-      },
-    })
-  : null;
-
-// Server-side short-link resolve (mu_resolve in schema.sql): TikTok share
-// links (/t/…, vm.…) redirect to the canonical post URL, but browsers can't
-// read a cross-origin redirect and TikTok's oEmbed 400s on the short form —
-// only a server hop can follow it. Returns the resolved URL string, or null
-// when the RPC isn't installed / errors / we're signed out (the app then
-// keeps the honest "Open on TikTok" fallback it has today).
-export async function resolveShortLink(shortUrl) {
-  if (!supabase) return null;
-  try {
-    const { data, error } = await supabase.rpc("mu_resolve", { short_url: shortUrl });
-    if (error || typeof data !== "string" || !data || data === shortUrl) return null;
-    return data;
-  } catch {
-    return null;
-  }
+// Server-side TikTok short-link resolve (was the mu_resolve RPC). It was always
+// null-safe when signed out, and in local-only mode supabase is null so this
+// just returns null — App.jsx then keeps its honest "Open on TikTok" fallback.
+// The PocketBase port restores it as a JS hook route.
+export async function resolveShortLink(_shortUrl) {
+  return null;
 }
 
-// Raw Supabase auth errors are hostile ("email rate limit exceeded") —
-// translate the ones people actually hit.
+// Raw auth errors are hostile — translate the ones people actually hit. Kept
+// (pure, no dependency) so the dormant auth UI still compiles; unused while
+// local-only.
 export function friendlyAuthError(error) {
   const msg = (error && error.message) || "Something went wrong.";
   if (/rate limit/i.test(msg))

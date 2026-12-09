@@ -20,32 +20,37 @@ import {
 import FRIENDS_SQL from "../supabase/friends.sql?raw";
 import { createSyncEngine } from "./sync.js";
 
-// ── Flipbook palette (build 8) — kraft-cream paper, soft ink, tangerine pop.
-//    Allysa picked "Flipbook" from the 2026-12-09 look round. Light theme now.
-//    Key names are kept from the old retro palette so the whole app re-themes
-//    from this one object; the VALUES now read light. `brass` still keys the
-//    brand accent (tangerine today), `cream` still keys the primary foreground
-//    (soft ink today — name kept to avoid renaming 20 call sites).
-//    Theming lives on the chrome, never on the video surface (the one hard
-//    art rule): anything drawn OVER a poster or the player sits on a dark
-//    scrim in every theme, so it uses ONMEDIA, not these tokens. ───────────
+// ── Gallery palette (build 9) — quiet neutral paper, cool ink, one calm slate
+//    accent. Replaces build-8 Flipbook (kraft+tangerine), which Allysa called
+//    "tropical in color" and too busy: "the array of videos will be massively
+//    colorful enough … it shouldn't be overwhelming to look at when you open."
+//    So the app is now a gallery WALL, not a decoration — a low-saturation,
+//    near-monochrome canvas that steps back and lets the video thumbnails be
+//    the color. Warm kraft → neutral paper, hot tangerine → recessive slate,
+//    cinema red → muted brick. The flip-card FORM (rounded tactile cards,
+//    the wordmark "o") carries over; only the color cooled and quieted down.
+//    Key names kept from the old palette so the whole app re-themes from this
+//    one object (`brass` keys the accent, `cream` keys the foreground — names
+//    kept to avoid renaming ~20 call sites). Theming lives on the chrome,
+//    never on the video surface (the one hard art rule): anything drawn OVER a
+//    poster or the player sits on a dark scrim, so it uses ONMEDIA. ─────────
 const P = {
-  bg: "#EDE4D3",        // page — kraft cream
-  surface: "#FBF6EC",   // cards / sheets — warm paper
+  bg: "#F1F1EF",        // page — soft neutral paper (faint cool-gray, no sand)
+  surface: "#FFFFFF",   // cards / sheets — clean paper
   surfaceHi: "#FFFFFF",  // inputs / elevated surfaces
-  border: "#DED2BE",    // hairline on cream
-  brass: "#F06A28",     // brand accent — tangerine
-  brassSoft: "rgba(240,106,40,0.15)",
-  cream: "#2B2520",     // primary foreground — soft ink (name kept, see note)
-  muted: "#8A7C6A",     // secondary text
-  mutedDeep: "#A1917B", // dimmest text / captions (lighter = more recessed on cream)
-  danger: "#D2402F",    // cinema red
-  onAccent: "#FFFFFF",  // text/icon sitting on a tangerine (brass) or danger fill
-  onCat: "#2B2520",     // text on a FILLED category chip (those colors skew light)
+  border: "#E6E6E2",    // hairline — low-contrast, calm
+  brass: "#50657F",     // brand accent — muted slate (recessive, non-tropical)
+  brassSoft: "rgba(80,101,127,0.14)",
+  cream: "#24272D",     // primary foreground — cool neutral ink (name kept)
+  muted: "#787C84",     // secondary text — neutral cool gray
+  mutedDeep: "#9CA0A8", // dimmest text / captions (lighter = more recessed)
+  danger: "#BE564B",    // destructive — muted brick (was neon cinema red)
+  onAccent: "#FFFFFF",  // text/icon sitting on a slate (brass) or danger fill
+  onCat: "#FFFFFF",     // text on a FILLED category chip (muted colors read mid)
 };
 // Light text/icons over the dark poster + player scrim — theme-independent, by
 // the art rule the video surface stays neutral so its overlays stay light.
-const ONMEDIA = "#F6EDD9";
+const ONMEDIA = "#ECEDEF";
 // Rounded, friendly type to match Flipbook. iOS PWA → native SF Pro Rounded
 // (ui-rounded) first, zero network cost; Nunito as a cross-platform fallback.
 const SANS = "ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system, sans-serif";
@@ -826,8 +831,10 @@ function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
   );
 }
 
-// Technicolor swatches for custom categories — retro pop, no purple, no brown.
-const SWATCHES = ["#E9B949", "#7CC6A2", "#E15B4E", "#4FA3A5", "#E98A4E", "#6FABD2", "#D98BA3", "#9BA84F"];
+// Gallery swatches (build 9) — dusty, desaturated custom-category colors to
+// match the quiet canvas. Muted cousins of the old technicolor set, all mid-
+// tone so near-white chip text stays readable. No neon, no tropical brights.
+const SWATCHES = ["#BE924F", "#7F9E86", "#BC6459", "#657F99", "#A98768", "#8E9560", "#9A7FA0", "#A97E8E"];
 
 function CategoryManager({ cats, counts, onChange, onClose }) {
   const [newName, setNewName] = useState("");

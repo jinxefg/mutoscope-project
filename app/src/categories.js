@@ -4,30 +4,43 @@
 
 export const OTHER = "Other";
 
-// Retro technicolor on teal — marquee gold, seafoam, cherry, sky, tangerine.
+// Gallery palette (build 9) — dusty, desaturated category colors that sit
+// quietly beside colorful thumbnails instead of competing with them. The
+// build-8 technicolor set (seafoam/cherry/sky/tangerine/gold) read "tropical"
+// and busy; these are the muted cousins — ochre, sage, brick, slate-blue, clay.
 export const DEFAULT_CATEGORIES = [
-  { name: "Funny", color: "#E9B949" }, // marquee gold
-  { name: "Recipes", color: "#7CC6A2" }, // seafoam
-  { name: "Workout", color: "#E15B4E" }, // cherry
-  { name: "With friends", color: "#6FABD2" }, // sky
-  { name: "Save forever", color: "#E98A4E" }, // tangerine
+  { name: "Funny", color: "#BE924F" }, // dusty ochre
+  { name: "Recipes", color: "#7F9E86" }, // sage
+  { name: "Workout", color: "#BC6459" }, // muted brick
+  { name: "With friends", color: "#657F99" }, // slate-blue
+  { name: "Save forever", color: "#A98768" }, // clay
 ];
 
-export const OTHER_COLOR = "#A8A08C";
+export const OTHER_COLOR = "#97978F";
 
-// Build-2 shelves carry the old brass-era colors in their synced category
-// set — remap those exact hexes to their retro counterparts on load, the
-// Read Later palette-migration trick. Custom colors that aren't in the map
-// pass through untouched.
+// Synced category sets carry whatever palette they were born under — remap the
+// known older hexes (brass-era AND the build-8 technicolor defaults) to their
+// Gallery counterparts on load, so an existing shelf opens calm, not tropical.
+// The Read Later palette-migration trick. Custom colors not in the map pass
+// through untouched — a color the owner deliberately chose is theirs to keep.
 export const RETRO_COLOR_MAP = {
-  "#C9A24B": "#E9B949", // brass → marquee gold
-  "#7D9B76": "#7CC6A2", // sage enamel → seafoam
-  "#B4533A": "#E15B4E", // oxblood → cherry
-  "#5E8B8A": "#4FA3A5", // teal enamel → retro teal
-  "#C77E4F": "#E98A4E", // burnt copper → tangerine
-  "#A3803C": "#E9B949", // old gold swatch → marquee gold
-  "#8F9E5E": "#9BA84F", // moss swatch → avocado
-  "#96694E": "#E98A4E", // leather swatch → tangerine
+  // build-8 technicolor defaults → Gallery muted
+  "#E9B949": "#BE924F", // marquee gold → dusty ochre
+  "#7CC6A2": "#7F9E86", // seafoam → sage
+  "#E15B4E": "#BC6459", // cherry → muted brick
+  "#6FABD2": "#657F99", // sky → slate-blue
+  "#E98A4E": "#A98768", // tangerine → clay
+  "#4FA3A5": "#657F99", // retro teal → slate-blue (no tropical teal)
+  "#9BA84F": "#8E9560", // avocado → muted olive
+  // brass-era (build 2) → Gallery muted
+  "#C9A24B": "#BE924F", // brass → dusty ochre
+  "#7D9B76": "#7F9E86", // sage enamel → sage
+  "#B4533A": "#BC6459", // oxblood → muted brick
+  "#5E8B8A": "#657F99", // teal enamel → slate-blue
+  "#C77E4F": "#A98768", // burnt copper → clay
+  "#A3803C": "#BE924F", // old gold swatch → dusty ochre
+  "#8F9E5E": "#8E9560", // moss swatch → muted olive
+  "#96694E": "#A98768", // leather swatch → clay
 };
 
 export function migrateCategoryColors(cats) {

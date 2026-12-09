@@ -1,0 +1,34 @@
+name: Trigger Pages deploy
+
+# On every push to main, ask the jinxefg.github.io (Pages) repo to rebuild this
+# app and publish it under https://jinxefg.github.io/mutoscope/.
+# The actual build lives in the Pages repo's deploy-marginalia.yml workflow.
+#
+# One-time setup (human): add a repo secret PAGES_REPO_PAT — a GitHub PAT with
+# permission to POST a repository_dispatch to jinxefg/jinxefg.github.io.
+# Fine-grained PAT: repo = jinxefg.github.io, Contents: read, plus the
+# "Dispatch events" (repository_dispatch) permission. Classic PAT: `repo` scope.
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fire repository_dispatch at the Pages repo
+        env:
+          PAGES_REPO_PAT: ${{ secrets.PAGES_REPO_PAT }}
+        run: |
+          if [ -z "$PAGES_REPO_PAT" ]; then
+            echo "ERROR: PAGES_REPO_PAT secret is not set."
+            echo "Add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          curl -sf -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: token $PAGES_REPO_PAT" \
+            https://api.github.com/repos/jinxefg/jinxefg.github.io/dispatches \
+            -d '{"event_type":"mutoscope-deploy","client_payload":{"ref":"main"}}'

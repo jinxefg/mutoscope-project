@@ -88,12 +88,29 @@ export function deleteCategory(cats, clips, name) {
 }
 
 // Reorder — the set's order IS the chip row's order, so it's the owner's.
+// Nudge one step with the arrows (keyboard/a11y path)…
 export function moveCategory(cats, name, dir) {
   const i = cats.findIndex((c) => c.name === name);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= cats.length) return cats;
   const next = [...cats];
   [next[i], next[j]] = [next[j], next[i]];
+  return next;
+}
+
+// …or grab a category and drop it anywhere (the drag-to-arrange path). Lifts
+// the item at `from` and slots it in at `to`, shifting the rest. Out-of-range
+// or no-op moves return the original array untouched so the sync diff stays
+// quiet when nothing actually moved.
+export function reorderCategory(cats, from, to) {
+  if (
+    from === to ||
+    from < 0 || from >= cats.length ||
+    to < 0 || to >= cats.length
+  ) return cats;
+  const next = [...cats];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
   return next;
 }
 

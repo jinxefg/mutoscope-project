@@ -5,7 +5,7 @@ import {
 } from "./clips.js";
 import {
   DEFAULT_CATEGORIES, OTHER, OTHER_COLOR, allCategoryNames, categoryColor,
-  addCategory, renameCategory, deleteCategoryTo, moveCategory, effectiveCategory, isValidNewName,
+  addCategory, renameCategory, deleteCategoryTo, moveCategory, reorderCategory, effectiveCategory, isValidNewName,
   migrateCategoryColors,
 } from "./categories.js";
 import { loadClips, saveClips, loadCategories, saveCategories, loadKV, saveKV } from "./storage.js";
@@ -80,6 +80,7 @@ const ICONS = {
   people: "M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-3.9 3.1-6 7-6s7 2.1 7 6M16.5 3.6a4 4 0 010 6.8M22 21c0-3-1.6-4.8-4.2-5.6",
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
   search: "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4.35-4.35",
+  grip: "M5 9h14M5 15h14",
 };
 function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
   return (
@@ -841,6 +842,7 @@ function CategoryManager({ cats, counts, onChange, onClose }) {
   const [newColor, setNewColor] = useState(SWATCHES[1]);
   const [renaming, setRenaming] = useState(null); // {from, value}
   const [deleting, setDeleting] = useState(null); // category name awaiting a destination
+  const [dragIdx, setDragIdx] = useState(null); // row currently grabbed by its grip
 
   // Delete never loses a clip: empty categories go quietly, occupied ones
   // first ask where their clips should live.
@@ -848,6 +850,42 @@ function CategoryManager({ cats, counts, onChange, onClose }) {
     if ((counts[name] || 0) === 0) onChange("deleteTo", name, OTHER);
     else setDeleting(name);
   };
+
+  // Drag-to-arrange. The grip captures the pointer, so every move/up for that
+  // finger (or mouse) routes back here even as it travels over sibling rows.
+  // On each move we find the row the pointer is over and, if it's a new slot,
+  // splice the grabbed category there live — the list reflows under the finger.
+  // The grabbed index follows the item to its new home so the next move is
+  // measured from where it actually sits. Reorder state is the synced `cats`
+  // array, so the new order persists + rides Supabase just like a rename.
+  const rowRefs = useRef([]);
+  const dragRef = useRef(null); // current grabbed index, for the move closure
+  const onGripDown = (e, i) => {
+    e.preventDefault();
+    dragRef.current = i;
+    setDragIdx(i);
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* older engines */ }
+  };
+  const onGripMove = (e) => {
+    const from = dragRef.current;
+    if (from == null) return;
+    const y = e.clientY;
+    let to = from;
+    for (let k = 0; k < cats.length; k++) {
+      const el = rowRefs.current[k];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (y >= r.top && y <= r.bottom) { to = k; break; }
+      if (k === 0 && y < r.top) { to = 0; break; }
+      if (k === cats.length - 1 && y > r.bottom) { to = cats.length - 1; }
+    }
+    if (to !== from) {
+      onChange("reorder", from, to);
+      dragRef.current = to;
+      setDragIdx(to);
+    }
+  };
+  const onGripUp = () => { dragRef.current = null; setDragIdx(null); };
 
   return (
     <div style={{
@@ -865,9 +903,35 @@ function CategoryManager({ cats, counts, onChange, onClose }) {
           </button>
         </div>
 
+        {cats.length > 1 && (
+          <p style={{ margin: "0 0 10px", fontSize: 12, color: P.mutedDeep, display: "flex", alignItems: "center", gap: 6 }}>
+            <Ico d={ICONS.grip} color={P.mutedDeep} size={14} /> Drag to arrange — this is the order your shelf uses.
+          </p>
+        )}
+
         {cats.map((c, i) => (
-          <div key={c.name} style={{ borderBottom: `1px solid ${P.border}` }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0" }}>
+          <div key={c.name} ref={(el) => (rowRefs.current[i] = el)}
+            style={{ borderBottom: dragIdx === i ? "1px solid transparent" : `1px solid ${P.border}` }}>
+            <div style={{
+              display: "flex", alignItems: "center", gap: 8, padding: "8px 0",
+              borderRadius: 10, transition: "background 0.12s",
+              ...(dragIdx === i ? { background: P.surfaceHi, boxShadow: "0 3px 12px rgba(0,0,0,0.4)" } : null),
+            }}>
+              {!(renaming && renaming.from === c.name) && (
+                <button
+                  onPointerDown={(e) => onGripDown(e, i)}
+                  onPointerMove={onGripMove}
+                  onPointerUp={onGripUp}
+                  onPointerCancel={onGripUp}
+                  aria-label={`Drag ${c.name} to reorder`}
+                  style={{
+                    background: "none", border: "none", padding: "4px 2px", marginLeft: -2,
+                    cursor: dragIdx === i ? "grabbing" : "grab", touchAction: "none",
+                    flexShrink: 0, display: "flex", alignItems: "center",
+                  }}>
+                  <Ico d={ICONS.grip} color={dragIdx === i ? P.brass : P.mutedDeep} size={16} />
+                </button>
+              )}
               <span style={{ width: 14, height: 14, borderRadius: 4, background: c.color, flexShrink: 0 }} />
               {renaming && renaming.from === c.name ? (
                 <>
@@ -2068,6 +2132,7 @@ export default function App() {
   const changeCats = (op, a, b) => {
     if (op === "add") setCats((c) => addCategory(c, a, b));
     if (op === "move") setCats((c) => moveCategory(c, a, b));
+    if (op === "reorder") setCats((c) => reorderCategory(c, a, b));
     if (op === "rename") {
       const res = renameCategory(cats, clips, a, b);
       setCats(res.cats); setClips(res.clips);

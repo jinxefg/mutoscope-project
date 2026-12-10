@@ -181,6 +181,18 @@ const cat = await import(join(APP, "src/categories.js"));
   ok("move up swaps neighbors", mv[0].name === "Recipes" && mv[1].name === "Funny");
   ok("move past the edge is a no-op", cat.moveCategory(cats, "Funny", -1) === cats
     && cat.moveCategory(cats, cats[cats.length - 1].name, 1) === cats);
+  // reorderCategory — the drag-to-arrange primitive: lift from, drop at to.
+  const ro = cat.reorderCategory(cats, 0, 2);
+  ok("drag down: item slots in at the target, rest shift up",
+    ro[2].name === cats[0].name && ro[0].name === cats[1].name && ro[1].name === cats[2].name);
+  const ru = cat.reorderCategory(cats, 3, 1);
+  ok("drag up: item slots in at the target, rest shift down",
+    ru[1].name === cats[3].name && ru[2].name === cats[1].name && ru[3].name === cats[2].name);
+  ok("drag to same slot / out of range is a quiet no-op (same ref, no sync churn)",
+    cat.reorderCategory(cats, 1, 1) === cats && cat.reorderCategory(cats, 0, 9) === cats
+    && cat.reorderCategory(cats, -1, 2) === cats);
+  ok("reorder preserves the whole set (nothing lost or duplicated)",
+    ro.length === cats.length && new Set(ro.map((c) => c.name)).size === cats.length);
   ok("dupes/Other rejected as new names", !cat.isValidNewName(cats, "funny") && !cat.isValidNewName(cats, "other"));
   ok("orphan category renders as Other", cat.effectiveCategory(cats, { category: "Ghost" }) === cat.OTHER);
 

@@ -20,24 +20,41 @@ import {
 import FRIENDS_SQL from "../supabase/friends.sql?raw";
 import { createSyncEngine } from "./sync.js";
 
-// ── Retro-marquee palette — deep teal ink, popcorn gold, technicolor pops.
-//    (Build-3 note: `brass` keeps its key so nothing renames; it pours
-//    marquee gold now.) Theming lives on the chrome, never on the video
-//    surface (the one hard art-direction rule). ─────────────────────────────
+// ── Gallery palette (build 9) — quiet neutral paper, cool ink, one calm slate
+//    accent. Replaces build-8 Flipbook (kraft+tangerine), which Allysa called
+//    "tropical in color" and too busy: "the array of videos will be massively
+//    colorful enough … it shouldn't be overwhelming to look at when you open."
+//    So the app is now a gallery WALL, not a decoration — a low-saturation,
+//    near-monochrome canvas that steps back and lets the video thumbnails be
+//    the color. Warm kraft → neutral paper, hot tangerine → recessive slate,
+//    cinema red → muted brick. The flip-card FORM (rounded tactile cards,
+//    the wordmark "o") carries over; only the color cooled and quieted down.
+//    Key names kept from the old palette so the whole app re-themes from this
+//    one object (`brass` keys the accent, `cream` keys the foreground — names
+//    kept to avoid renaming ~20 call sites). Theming lives on the chrome,
+//    never on the video surface (the one hard art rule): anything drawn OVER a
+//    poster or the player sits on a dark scrim, so it uses ONMEDIA. ─────────
 const P = {
-  bg: "#0F1E20",
-  surface: "#162C2F",
-  surfaceHi: "#1D3A3E",
-  border: "#2E4B4F",
-  brass: "#E9B949",
-  brassSoft: "rgba(233,185,73,0.16)",
-  cream: "#F6EDD9",
-  muted: "#96B1AC",
-  mutedDeep: "#5F7C78",
-  danger: "#E15B4E",
+  bg: "#F1F1EF",        // page — soft neutral paper (faint cool-gray, no sand)
+  surface: "#FFFFFF",   // cards / sheets — clean paper
+  surfaceHi: "#FFFFFF",  // inputs / elevated surfaces
+  border: "#E6E6E2",    // hairline — low-contrast, calm
+  brass: "#50657F",     // brand accent — muted slate (recessive, non-tropical)
+  brassSoft: "rgba(80,101,127,0.14)",
+  cream: "#24272D",     // primary foreground — cool neutral ink (name kept)
+  muted: "#787C84",     // secondary text — neutral cool gray
+  mutedDeep: "#9CA0A8", // dimmest text / captions (lighter = more recessed)
+  danger: "#BE564B",    // destructive — muted brick (was neon cinema red)
+  onAccent: "#FFFFFF",  // text/icon sitting on a slate (brass) or danger fill
+  onCat: "#FFFFFF",     // text on a FILLED category chip (muted colors read mid)
 };
-const SERIF = "Georgia, 'Times New Roman', serif";
-const SANS = "system-ui, -apple-system, sans-serif";
+// Light text/icons over the dark poster + player scrim — theme-independent, by
+// the art rule the video surface stays neutral so its overlays stay light.
+const ONMEDIA = "#ECEDEF";
+// Rounded, friendly type to match Flipbook. iOS PWA → native SF Pro Rounded
+// (ui-rounded) first, zero network cost; Nunito as a cross-platform fallback.
+const SANS = "ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system, sans-serif";
+const SERIF = "ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system, sans-serif"; // wordmark + titles
 
 // iOS PWA safe areas — index.html sets viewport-fit=cover, so we own the
 // notch strip and the home-indicator strip. Every edge-pinned surface pads
@@ -464,7 +481,7 @@ function FriendsSheet({ social, onClaim, onRequest, onRespond, onClose }) {
   });
   const tinyBtn = (color, filled) => ({
     background: filled ? color : "transparent", border: `1px solid ${color}`,
-    color: filled ? P.bg : color, borderRadius: 999, padding: "5px 12px",
+    color: filled ? P.onAccent : color, borderRadius: 999, padding: "5px 12px",
     fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flexShrink: 0,
   });
   const section = (label) => (
@@ -667,7 +684,7 @@ function ShareSheet({ clip, social, onSend, onOpenFriends, onClose }) {
             </p>
             <button onClick={onOpenFriends} style={{
               width: "100%", padding: "13px 0", borderRadius: 12, border: "none",
-              background: P.brass, color: P.bg, fontWeight: 700, fontSize: 14,
+              background: P.brass, color: P.onAccent, fontWeight: 700, fontSize: 14,
               cursor: "pointer", fontFamily: "inherit",
             }}>Open Friends</button>
           </>
@@ -681,7 +698,7 @@ function ShareSheet({ clip, social, onSend, onOpenFriends, onClose }) {
                 return (
                   <button key={f.id} onClick={() => setFriendId(active ? null : f.id)} style={{
                     background: active ? P.brass : P.brassSoft, border: `1px solid ${P.brass}${active ? "" : "55"}`,
-                    color: active ? P.bg : P.brass, borderRadius: 999, padding: "8px 16px",
+                    color: active ? P.onAccent : P.brass, borderRadius: 999, padding: "8px 16px",
                     fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
                   }}>@{f.username}</button>
                 );
@@ -753,7 +770,7 @@ function ShareCard({ share, onSave, onDismiss }) {
       <div style={{ display: "flex", gap: 7 }}>
         <button onClick={onSave} style={{
           flex: 1, padding: "9px 0", borderRadius: 10, border: "none", background: P.brass,
-          color: P.bg, fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit",
+          color: P.onAccent, fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit",
         }}>Save to shelf</button>
         <button onClick={onDismiss} aria-label={`Dismiss @${share.from_username}'s clip`} style={{
           padding: "9px 12px", borderRadius: 10, border: `1px solid ${P.border}`, background: "transparent",
@@ -803,7 +820,7 @@ function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
             return (
               <button key={name} onClick={() => onPick(name)} style={{
                 background: active ? color : `${color}22`, border: `1px solid ${color}`,
-                color: active ? P.bg : color, borderRadius: 999, padding: "8px 16px",
+                color: active ? P.onCat : color, borderRadius: 999, padding: "8px 16px",
                 fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
               }}>{name}</button>
             );
@@ -814,8 +831,10 @@ function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
   );
 }
 
-// Technicolor swatches for custom categories — retro pop, no purple, no brown.
-const SWATCHES = ["#E9B949", "#7CC6A2", "#E15B4E", "#4FA3A5", "#E98A4E", "#6FABD2", "#D98BA3", "#9BA84F"];
+// Gallery swatches (build 9) — dusty, desaturated custom-category colors to
+// match the quiet canvas. Muted cousins of the old technicolor set, all mid-
+// tone so near-white chip text stays readable. No neon, no tropical brights.
+const SWATCHES = ["#BE924F", "#7F9E86", "#BC6459", "#657F99", "#A98768", "#8E9560", "#9A7FA0", "#A97E8E"];
 
 function CategoryManager({ cats, counts, onChange, onClose }) {
   const [newName, setNewName] = useState("");
@@ -1084,8 +1103,10 @@ function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes, onShar
   const cat = effectiveCategory(cats, clip);
   return (
     <div style={{
-      background: P.surface, borderRadius: 14, overflow: "hidden",
+      background: P.surface, borderRadius: 18, overflow: "hidden",
       border: `1px solid ${P.border}`, position: "relative",
+      // Flipbook: a stacked flip-card feel — a hard offset edge + a soft lift.
+      boxShadow: "0 5px 0 rgba(43,37,32,0.08), 0 10px 18px rgba(43,37,32,0.08)",
     }}>
       <button onClick={onOpen} aria-label={`Watch ${clip.title}`} style={{
         display: "block", width: "100%", padding: 0, border: "none", cursor: "pointer",
@@ -1126,7 +1147,7 @@ function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes, onShar
         )}
         <span style={{
           position: "absolute", left: 10, right: 10, bottom: 8, textAlign: "left",
-          color: P.cream, fontSize: 12.5, fontWeight: 600, lineHeight: 1.35,
+          color: ONMEDIA, fontSize: 12.5, fontWeight: 600, lineHeight: 1.35,
           display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
         }}>{clip.title}</span>
       </button>
@@ -1272,7 +1293,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
           borderRadius: 999, width: 34, height: 34, cursor: "pointer",
           display: "flex", alignItems: "center", justifyContent: "center",
         }}>
-          <Ico d={ICONS.x} color={P.cream} size={16} />
+          <Ico d={ICONS.x} color={ONMEDIA} size={16} />
         </button>
       </div>
 
@@ -1287,7 +1308,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
             onClick={() => setPickerFor(current.id)} />
         </span>
         <span style={{
-          flex: 1, color: P.cream, fontSize: 12.5, overflow: "hidden",
+          flex: 1, color: ONMEDIA, fontSize: 12.5, overflow: "hidden",
           textOverflow: "ellipsis", whiteSpace: "nowrap", textShadow: "0 1px 3px rgba(0,0,0,0.8)",
         }}>
           {current.creator ? `${current.creator} · ` : ""}{current.title}
@@ -1449,7 +1470,7 @@ function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
 
   const actBtn = (primary) => ({
     flex: 1, padding: "12px 0", borderRadius: 12, cursor: "pointer",
-    background: primary ? P.brass : P.surfaceHi, color: primary ? P.bg : P.cream,
+    background: primary ? P.brass : P.surfaceHi, color: primary ? P.onAccent : P.cream,
     border: primary ? "none" : `1px solid ${P.border}`,
     fontWeight: 700, fontSize: 13.5, fontFamily: "inherit",
     display: "flex", alignItems: "center", justifyContent: "center", gap: 7,
@@ -2163,8 +2184,8 @@ export default function App() {
         padding: `calc(${SAFE_TOP} + 18px) 18px 0`, display: "flex", alignItems: "center", gap: 10,
         maxWidth: 720, margin: "0 auto",
       }}>
-        <h1 style={{ margin: 0, fontSize: 24, fontFamily: SERIF, color: P.brass, letterSpacing: "0.5px", flex: 1 }}>
-          Mutoscope
+        <h1 style={{ margin: 0, fontSize: 25, fontFamily: SERIF, fontWeight: 900, color: P.cream, letterSpacing: "-0.4px", flex: 1 }}>
+          Mut<span style={{ color: P.brass }}>o</span>scope
         </h1>
         {syncConfigured && session && (
           <button onClick={() => setShowFriends(true)} aria-label="Friends" style={{
@@ -2176,7 +2197,7 @@ export default function App() {
             {(shares.length + (social && social.status === "ok" ? social.incoming.length : 0)) > 0 && (
               <span style={{
                 position: "absolute", top: -5, right: -5, minWidth: 17, height: 17, borderRadius: 9,
-                background: P.brass, color: P.bg, fontSize: 10.5, fontWeight: 800,
+                background: P.brass, color: P.onAccent, fontSize: 10.5, fontWeight: 800,
                 display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px",
               }}>{shares.length + (social && social.status === "ok" ? social.incoming.length : 0)}</span>
             )}
@@ -2210,7 +2231,7 @@ export default function App() {
           background: P.brass, border: "none", borderRadius: 12, width: 38, height: 38,
           cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
         }}>
-          <Ico d={ICONS.plus} color={P.bg} size={19} width={2.4} />
+          <Ico d={ICONS.plus} color={P.onAccent} size={19} width={2.4} />
         </button>
       </header>
 
@@ -2316,7 +2337,7 @@ export default function App() {
             </p>
             {clips.length === 0 && (
               <button onClick={() => setShowAdd(true)} style={{
-                marginTop: 18, background: P.brass, color: P.bg, border: "none", borderRadius: 12,
+                marginTop: 18, background: P.brass, color: P.onAccent, border: "none", borderRadius: 12,
                 padding: "12px 22px", fontWeight: 700, fontSize: 14, cursor: "pointer", fontFamily: "inherit",
               }}>Save your first clip</button>
             )}
@@ -2344,12 +2365,12 @@ export default function App() {
       {filtered.length > 0 && (
         <button onClick={() => openSwipe(filtered[0].id)} style={{
           position: "fixed", bottom: `calc(${SAFE_BOTTOM} + 22px)`, left: "50%", transform: "translateX(-50%)",
-          background: P.brass, color: P.bg, border: "none", borderRadius: 999,
-          padding: "13px 26px", fontWeight: 800, fontSize: 14.5, cursor: "pointer",
+          background: P.brass, color: P.onAccent, border: `2px solid ${P.cream}`, borderRadius: 999,
+          padding: "12px 24px", fontWeight: 800, fontSize: 14.5, cursor: "pointer",
           display: "flex", alignItems: "center", gap: 8, fontFamily: "inherit",
-          boxShadow: "0 6px 24px rgba(0,0,0,0.5)", zIndex: 100,
+          boxShadow: "0 6px 0 rgba(43,37,32,0.22), 0 12px 22px rgba(43,37,32,0.18)", zIndex: 100,
         }}>
-          <Ico d={ICONS.play} color={P.bg} size={16} /> Watch{filter !== "All" ? ` · ${filter}` : ""}{unwatchedOnly ? " · unwatched" : ""}{q ? " · search" : ""}
+          <Ico d={ICONS.play} color={P.onAccent} size={16} /> Watch{filter !== "All" ? ` · ${filter}` : ""}{unwatchedOnly ? " · unwatched" : ""}{q ? " · search" : ""}
         </button>
       )}
 

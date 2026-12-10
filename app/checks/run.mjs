@@ -160,6 +160,59 @@ const clips = await import(join(APP, "src/clips.js"));
     const twice = dd(once.clips);
     return once.removed === 2 && twice.removed === 0;
   })());
+  ok("dedupe: a pin survives the merge (keep gains the loser's pinnedAt)", (() => {
+    const r = dd([mk({ id: "a", title: "Real" }), mk({ id: "b", pinnedAt: "2026-12-10T00:00:00Z" })]);
+    return r.clips.length === 1 && r.clips[0].pinnedAt === "2026-12-10T00:00:00Z";
+  })());
+
+  // — pin to top + drag-to-arrange: the shelf's two owner controls —
+  const C = (id, over = {}) => ({ id, title: id, ...over });
+  ok("isPinned reads the stamp", clips.isPinned(C("p", { pinnedAt: "2026-12-10T00:00:00Z" }))
+    && !clips.isPinned(C("u")) && !clips.isPinned(null));
+  ok("togglePin: stamps an unpinned clip, keeps the array shape", (() => {
+    const next = clips.togglePin([C("a"), C("b")], "b", "2026-12-10T00:00:00Z");
+    return next[1].pinnedAt === "2026-12-10T00:00:00Z" && next.length === 2 && next[0].id === "a";
+  })());
+  ok("togglePin: unpinning drops the key entirely (byte-identical to never-pinned)", (() => {
+    const next = clips.togglePin([C("a", { pinnedAt: "2026-12-10T00:00:00Z" })], "a");
+    return !("pinnedAt" in next[0]);
+  })());
+  ok("togglePin: unknown id is a quiet no-op (same array ref)", (() => {
+    const arr = [C("a"), C("b")];
+    return clips.togglePin(arr, "ghost") === arr;
+  })());
+  ok("orderForShelf: pinned float to the top, each group keeps its order", (() => {
+    const list = [C("u1"), C("p1", { pinnedAt: "t2" }), C("u2"), C("p2", { pinnedAt: "t1" })];
+    const o = clips.orderForShelf(list);
+    return o.map((c) => c.id).join(",") === "p1,p2,u1,u2";
+  })());
+  ok("orderForShelf: an all-unpinned shelf returns the same ref (no churn)", (() => {
+    const list = [C("a"), C("b")];
+    return clips.orderForShelf(list) === list;
+  })());
+  ok("reorderClips: drag within the visible list rewrites saved order", (() => {
+    const all = [C("a"), C("b"), C("c")];
+    const r = clips.reorderClips(all, ["a", "b", "c"], 0, 2);
+    return r.map((c) => c.id).join(",") === "b,c,a";
+  })());
+  ok("reorderClips: clips hidden by a filter never move (only visible slots rewrite)", (() => {
+    // array: a(hidden) b c d(hidden); visible = [b, d? no] — visible b,c reorder, a & d stay put.
+    const all = [C("a"), C("b"), C("c"), C("d")];
+    const r = clips.reorderClips(all, ["b", "c"], 0, 1); // swap b and c, a/d fixed
+    return r.map((c) => c.id).join(",") === "a,c,b,d";
+  })());
+  ok("reorderClips: visible order maps onto the slots it occupies, in array order", (() => {
+    // interleaved: pinned p sits at index 0, unpinned u1,u2 after; visible display order [p,u1,u2]
+    const all = [C("p", { pinnedAt: "t" }), C("u1"), C("u2")];
+    const r = clips.reorderClips(all, ["p", "u1", "u2"], 1, 2); // move u1 after u2
+    return r.map((c) => c.id).join(",") === "p,u2,u1" && clips.orderForShelf(r).map((c) => c.id).join(",") === "p,u2,u1";
+  })());
+  ok("reorderClips: no-op / out-of-range returns the same ref (quiet sync)", (() => {
+    const all = [C("a"), C("b")];
+    return clips.reorderClips(all, ["a", "b"], 1, 1) === all
+      && clips.reorderClips(all, ["a", "b"], 0, 5) === all
+      && clips.reorderClips(all, ["a", "b"], -1, 0) === all;
+  })());
 }
 
 // ── 2. categories.js — one bucket per clip ───────────────────────────────────
@@ -437,6 +490,45 @@ if (keysBaked) {
 } else {
   const { doc } = await boot({ skipLogin: false });
   ok("no auth screen without keys", !doc.body.textContent.includes("login link"));
+}
+
+{
+  // Pin to top — two shorts on one shelf; pinning the lower one floats it up.
+  const seed = JSON.stringify([
+    { id: "a", url: "https://www.youtube.com/shorts/aaaaaaaaa", platform: "youtube", videoId: "aaaaaaaaa", title: "Alpha", creator: "c1", thumb: null, category: "Funny", savedAt: "2026-12-09T00:00:00Z", watchedAt: null },
+    { id: "b", url: "https://www.youtube.com/shorts/bbbbbbbbb", platform: "youtube", videoId: "bbbbbbbbb", title: "Bravo", creator: "c2", thumb: null, category: "Funny", savedAt: "2026-12-08T00:00:00Z", watchedAt: null },
+  ]);
+  const { doc, window } = await boot({ preload: { mu_clips: seed } });
+  const cardOrder = () => [...doc.querySelectorAll("button")]
+    .map((b) => b.getAttribute("aria-label") || "")
+    .filter((l) => l.startsWith("Watch "))
+    .map((l) => l.replace(/^Watch /, "").replace(/\s*\($/, "").trim());
+  ok("shelf starts in saved order (Alpha over Bravo)", cardOrder()[0].startsWith("Alpha"));
+  const pinBtns = [...doc.querySelectorAll("button")].filter((b) => b.getAttribute("aria-label") === "Pin to top");
+  ok("each card carries a pin control", pinBtns.length === 2);
+  pinBtns[1].click(); // pin Bravo
+  await new Promise((r) => setTimeout(r, 70));
+  ok("pinning floats the clip to the top of the shelf", cardOrder()[0].startsWith("Bravo"));
+  ok("pinned card flips to an unpin control", [...doc.querySelectorAll("button")].some((b) => b.getAttribute("aria-label") === "Unpin from top"));
+  ok("pin persisted to storage", (() => {
+    const saved = JSON.parse(window.localStorage.getItem("mu_clips") || "[]");
+    return !!saved.find((c) => c.id === "b")?.pinnedAt && !saved.find((c) => c.id === "a")?.pinnedAt;
+  })());
+  // Arrange sheet opens and lists the shelf.
+  const arrangeBtn = [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Arrange this shelf");
+  ok("arrange button offered with 2+ clips", !!arrangeBtn);
+  arrangeBtn.click();
+  await new Promise((r) => setTimeout(r, 60));
+  ok("arrange sheet opens on the current shelf", doc.body.textContent.includes("Arrange Shorts"));
+  // Unpin from inside the sheet puts Bravo back below Alpha.
+  const unpinInSheet = [...doc.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") || "").startsWith("Unpin Bravo"));
+  ok("sheet row carries an unpin control", !!unpinInSheet);
+  unpinInSheet.click();
+  await new Promise((r) => setTimeout(r, 70));
+  ok("unpinning drops the clip back into saved order", (() => {
+    const saved = JSON.parse(window.localStorage.getItem("mu_clips") || "[]");
+    return !saved.find((c) => c.id === "b")?.pinnedAt;
+  })());
 }
 
 {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import {
   parseClipUrl, findClipUrl, embedUrl, fetchClipMeta, fallbackThumb, PLATFORMS,
   clipKind, isPlaceholderTitle, kindFromMeta, drainSummary, dedupeClips,
+  isPinned, orderForShelf, togglePin, reorderClips,
 } from "./clips.js";
 import {
   DEFAULT_CATEGORIES, OTHER, OTHER_COLOR, allCategoryNames, categoryColor,
@@ -81,6 +82,7 @@ const ICONS = {
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
   search: "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4.35-4.35",
   grip: "M5 9h14M5 15h14",
+  pin: "M8 3h8l-1.5 6 3 3v2H6.5v-2l3-3L8 3zM12 16v6",
 };
 function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
   return (
@@ -1040,6 +1042,140 @@ function CategoryManager({ cats, counts, onChange, onClose }) {
   );
 }
 
+// ── Arrange sheet — pin & hand-order the current shelf ───────────────────────
+// Lists the shelf you're looking at (pinned first), each row draggable by its
+// grip. Pins are the sticky top: drag only reorders within a clip's own group
+// (pinned among pinned, the rest among the rest) so nothing snaps back under a
+// pin. The pin toggle moves a clip between the two groups. Arrows are the
+// keyboard/a11y path. Reorder + pin both persist + ride sync like any edit.
+function ArrangeSheet({ clips, cats, shelfLabel, onReorder, onTogglePin, onClose }) {
+  const [dragIdx, setDragIdx] = useState(null);
+  const rowRefs = useRef([]);
+  const dragRef = useRef(null);
+  const pinnedCount = clips.filter(isPinned).length;
+  // The contiguous group [lo, hi) a row belongs to — pins up top, rest below.
+  const groupBounds = (i) => (i < pinnedCount ? [0, pinnedCount] : [pinnedCount, clips.length]);
+
+  const onGripDown = (e, i) => {
+    e.preventDefault();
+    dragRef.current = i;
+    setDragIdx(i);
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* older engines */ }
+  };
+  const onGripMove = (e) => {
+    const from = dragRef.current;
+    if (from == null) return;
+    const [lo, hi] = groupBounds(from);
+    const y = e.clientY;
+    let to = from;
+    for (let k = lo; k < hi; k++) {
+      const el = rowRefs.current[k];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (y >= r.top && y <= r.bottom) { to = k; break; }
+      if (k === lo && y < r.top) { to = lo; break; }
+      if (k === hi - 1 && y > r.bottom) { to = hi - 1; }
+    }
+    if (to !== from) {
+      onReorder(from, to);
+      dragRef.current = to;
+      setDragIdx(to);
+    }
+  };
+  const onGripUp = () => { dragRef.current = null; setDragIdx(null); };
+  // Arrow nudge, clamped to the row's own group.
+  const nudge = (i, dir) => {
+    const [lo, hi] = groupBounds(i);
+    const j = i + dir;
+    if (j >= lo && j < hi) onReorder(i, j);
+  };
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.8)", zIndex: 150,
+      display: "flex", alignItems: "center", justifyContent: "center", padding: 20,
+    }} onClick={onClose}>
+      <div style={{
+        background: P.surface, borderRadius: 18, padding: 20, width: "100%", maxWidth: 440,
+        border: `1px solid ${P.border}`, maxHeight: "82dvh", overflowY: "auto",
+      }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <span style={{ fontWeight: 700, fontSize: 16, fontFamily: SERIF, color: P.brass }}>Arrange {shelfLabel}</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+        <p style={{ margin: "0 0 12px", fontSize: 12, color: P.mutedDeep, display: "flex", alignItems: "center", gap: 6 }}>
+          <Ico d={ICONS.grip} color={P.mutedDeep} size={14} /> Drag to reorder · tap the pin to float a clip to the top.
+        </p>
+
+        {clips.map((c, i) => {
+          const pinned = isPinned(c);
+          const [lo, hi] = groupBounds(i);
+          const cat = effectiveCategory(cats, c);
+          return (
+            <div key={c.id} ref={(el) => (rowRefs.current[i] = el)}
+              style={{
+                borderTop: i === pinnedCount && pinnedCount > 0 && clips.length > pinnedCount
+                  ? `1px dashed ${P.border}` : "none",
+              }}>
+              <div style={{
+                display: "flex", alignItems: "center", gap: 10, padding: "7px 0",
+                borderRadius: 10, transition: "background 0.12s",
+                ...(dragIdx === i ? { background: P.surfaceHi, boxShadow: "0 3px 12px rgba(0,0,0,0.4)" } : null),
+              }}>
+                <button
+                  onPointerDown={(e) => onGripDown(e, i)}
+                  onPointerMove={onGripMove}
+                  onPointerUp={onGripUp}
+                  onPointerCancel={onGripUp}
+                  aria-label={`Drag ${c.title} to reorder`}
+                  style={{
+                    background: "none", border: "none", padding: "4px 2px", marginLeft: -2,
+                    cursor: dragIdx === i ? "grabbing" : "grab", touchAction: "none",
+                    flexShrink: 0, display: "flex", alignItems: "center",
+                  }}>
+                  <Ico d={ICONS.grip} color={dragIdx === i ? P.brass : P.mutedDeep} size={16} />
+                </button>
+                <span style={{
+                  width: 40, height: 40, borderRadius: 8, flexShrink: 0, overflow: "hidden",
+                  background: P.surfaceHi, border: `1px solid ${P.border}`,
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                }}>
+                  {c.thumb
+                    ? <img src={c.thumb} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                    : <Ico d={ICONS.play} color={P.mutedDeep} size={16} />}
+                </span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{
+                    display: "block", fontSize: 13.5, lineHeight: 1.3, overflow: "hidden",
+                    textOverflow: "ellipsis", whiteSpace: "nowrap",
+                  }}>{c.title}</span>
+                  <span style={{ fontSize: 11, color: categoryColor(cats, cat) }}>{cat}</span>
+                </span>
+                <button onClick={() => nudge(i, -1)} disabled={i === lo}
+                  style={{ background: "none", border: "none", cursor: i === lo ? "default" : "pointer", padding: 4, opacity: i === lo ? 0.25 : 1 }}
+                  aria-label={`Move ${c.title} up`}>
+                  <Ico d={ICONS.up} color={P.muted} size={15} />
+                </button>
+                <button onClick={() => nudge(i, 1)} disabled={i === hi - 1}
+                  style={{ background: "none", border: "none", cursor: i === hi - 1 ? "default" : "pointer", padding: 4, opacity: i === hi - 1 ? 0.25 : 1 }}
+                  aria-label={`Move ${c.title} down`}>
+                  <Ico d={ICONS.down} color={P.muted} size={15} />
+                </button>
+                <button onClick={() => onTogglePin(c.id)} aria-label={pinned ? `Unpin ${c.title}` : `Pin ${c.title} to top`} aria-pressed={pinned}
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+                  <Ico d={ICONS.pin} color={pinned ? P.brass : P.mutedDeep} size={16} />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ── Save sheet ───────────────────────────────────────────────────────────────
 function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
   const [url, setUrl] = useState(prefill || "");
@@ -1162,13 +1298,13 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
 }
 
 // ── Clip card (shelf) ────────────────────────────────────────────────────────
-function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes, onShare }) {
+function ClipCard({ clip, cats, wide, pinned, onOpen, onDelete, onRecat, onNotes, onShare, onTogglePin }) {
   const [imgDead, setImgDead] = useState(false);
   const cat = effectiveCategory(cats, clip);
   return (
     <div style={{
       background: P.surface, borderRadius: 18, overflow: "hidden",
-      border: `1px solid ${P.border}`, position: "relative",
+      border: `1px solid ${pinned ? `${P.brass}66` : P.border}`, position: "relative",
       // Flipbook: a stacked flip-card feel — a hard offset edge + a soft lift.
       boxShadow: "0 5px 0 rgba(43,37,32,0.08), 0 10px 18px rgba(43,37,32,0.08)",
     }}>
@@ -1194,9 +1330,18 @@ function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes, onShar
         }}>
           <Ico d={ICONS.play} color={P.brass} size={20} />
         </span>
+        {pinned && (
+          <span title="Pinned to top" style={{
+            position: "absolute", top: 8, left: 8, background: "rgba(6,15,16,0.7)",
+            borderRadius: 999, padding: "3px 8px", display: "flex", alignItems: "center", gap: 4,
+            border: `1px solid ${P.brass}88`,
+          }}>
+            <Ico d={ICONS.pin} color={P.brass} size={12} />
+          </span>
+        )}
         {clip.unavailable && (
           <span style={{
-            position: "absolute", top: 8, left: 8, background: "rgba(6,15,16,0.8)", color: P.muted,
+            position: "absolute", top: pinned ? 38 : 8, left: 8, background: "rgba(6,15,16,0.8)", color: P.muted,
             fontSize: 10.5, padding: "3px 8px", borderRadius: 6, border: `1px solid ${P.border}`,
           }}>no longer available</span>
         )}
@@ -1220,6 +1365,12 @@ function ClipCard({ clip, cats, wide, onOpen, onDelete, onRecat, onNotes, onShar
         <span style={{ flex: 1, color: P.mutedDeep, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {clip.creator || PLATFORMS[clip.platform].label}{clip.sharedBy ? ` · from @${clip.sharedBy}` : ""}
         </span>
+        {onTogglePin && (
+          <button onClick={onTogglePin} aria-label={pinned ? "Unpin from top" : "Pin to top"} aria-pressed={pinned}
+            style={{ background: "none", border: "none", cursor: "pointer", padding: 3 }}>
+            <Ico d={ICONS.pin} color={pinned ? P.brass : P.mutedDeep} size={15} />
+          </button>
+        )}
         {onShare && (
           <button onClick={onShare} aria-label="Send to a friend" style={{ background: "none", border: "none", cursor: "pointer", padding: 3 }}>
             <Ico d={ICONS.send} color={P.mutedDeep} size={14} />
@@ -1794,6 +1945,7 @@ export default function App() {
     try { localStorage.setItem("mu_last_cat", name); } catch { /* ignore */ }
   };
   const [managingCats, setManagingCats] = useState(false);
+  const [arranging, setArranging] = useState(false);
   const [pickerFor, setPickerFor] = useState(null); // clip id being recategorized from the shelf
   const [swipe, setSwipe] = useState(null); // {ids, startIndex} — snapshot so the feed can't reshuffle underfoot
   const [undo, setUndo] = useState(null); // {clip, at}
@@ -2188,9 +2340,19 @@ export default function App() {
     () => clips.filter((c) => clipKind(c) === shelf && passesFilters(c)),
     [clips, shelf, passesFilters],
   );
+  // Pinned clips float to the top of the shelf; the grid, the swipe feed, and
+  // the Arrange sheet all read this one ordered view so they never disagree.
+  const shelfClips = useMemo(() => orderForShelf(filtered), [filtered]);
+
+  // Pin/unpin a clip (auto-persists via the clips effect + rides sync).
+  const togglePinClip = (id) => setClips((cl) => togglePin(cl, id));
+  // Hand-order the shelf: a reorder of what's visible, written back into the
+  // full array so hidden/other-shelf clips never move.
+  const reorderShelf = (from, to) =>
+    setClips((cl) => reorderClips(cl, shelfClips.map((c) => c.id), from, to));
 
   const openSwipe = (clipId) => {
-    const ids = filtered.map((c) => c.id);
+    const ids = shelfClips.map((c) => c.id);
     const startIndex = Math.max(0, ids.indexOf(clipId));
     if (ids.length) setSwipe({ ids, startIndex });
   };
@@ -2370,6 +2532,14 @@ export default function App() {
         )}
         <span style={{ width: 1, background: P.border, margin: "4px 3px", flexShrink: 0 }} />
         {chip("Unwatched", unwatchedOnly, null, () => setUnwatchedOnly(!unwatchedOnly))}
+        {filtered.length > 1 && (
+          <button onClick={() => setArranging(true)} aria-label="Arrange this shelf" style={{
+            background: "transparent", border: `1px solid ${P.border}`, borderRadius: 999,
+            padding: "7px 11px", cursor: "pointer", flexShrink: 0, display: "flex", alignItems: "center",
+          }}>
+            <Ico d={ICONS.grip} color={P.muted} size={13} />
+          </button>
+        )}
         <button onClick={() => setManagingCats(true)} aria-label="Edit categories" style={{
           background: "transparent", border: `1px solid ${P.border}`, borderRadius: 999,
           padding: "7px 11px", cursor: "pointer", flexShrink: 0, display: "flex", alignItems: "center",
@@ -2414,12 +2584,14 @@ export default function App() {
               ? "repeat(auto-fill, minmax(220px, 1fr))"
               : "repeat(auto-fill, minmax(150px, 1fr))",
           }}>
-            {filtered.map((clip) => (
+            {shelfClips.map((clip) => (
               <ClipCard key={clip.id} clip={clip} cats={cats} wide={shelf === "video"}
+                pinned={isPinned(clip)}
                 onOpen={() => openSwipe(clip.id)}
                 onDelete={() => removeClip(clip.id)}
                 onRecat={() => setPickerFor(clip.id)}
                 onNotes={() => setNotesFor(clip.id)}
+                onTogglePin={() => togglePinClip(clip.id)}
                 onShare={session ? () => setShareFor(clip.id) : null} />
             ))}
           </div>
@@ -2427,8 +2599,8 @@ export default function App() {
       </main>
 
       {/* Crank it — enter the feed on whatever's filtered */}
-      {filtered.length > 0 && (
-        <button onClick={() => openSwipe(filtered[0].id)} style={{
+      {shelfClips.length > 0 && (
+        <button onClick={() => openSwipe(shelfClips[0].id)} style={{
           position: "fixed", bottom: `calc(${SAFE_BOTTOM} + 22px)`, left: "50%", transform: "translateX(-50%)",
           background: P.brass, color: P.onAccent, border: `2px solid ${P.cream}`, borderRadius: 999,
           padding: "12px 24px", fontWeight: 800, fontSize: 14.5, cursor: "pointer",
@@ -2486,6 +2658,12 @@ export default function App() {
           onClose={() => setPickerFor(null)} />
       )}
       {managingCats && <CategoryManager cats={cats} counts={catCounts} onChange={changeCats} onClose={() => setManagingCats(false)} />}
+      {arranging && shelfClips.length > 1 && (
+        <ArrangeSheet clips={shelfClips} cats={cats}
+          shelfLabel={shelf === "video" ? "Videos" : "Shorts"}
+          onReorder={reorderShelf} onTogglePin={togglePinClip}
+          onClose={() => setArranging(false)} />
+      )}
       {swipe && swipeClips.length > 0 && (
         <SwipePager clips={swipeClips} cats={cats}
           startIndex={Math.min(swipe.startIndex, swipeClips.length - 1)}

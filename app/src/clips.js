@@ -154,6 +154,7 @@ export function dedupeClips(list) {
       if (!merged.creator && x.creator) merged.creator = x.creator;
       if (!merged.thumb && x.thumb) merged.thumb = x.thumb;
       if (!merged.watchedAt && x.watchedAt) merged.watchedAt = x.watchedAt;
+      if (!merged.pinnedAt && x.pinnedAt) merged.pinnedAt = x.pinnedAt;
       if (!merged.notes && x.notes) merged.notes = x.notes;
       if (!merged.transcript && x.transcript) merged.transcript = x.transcript;
       if (!merged.stepsDone && x.stepsDone) merged.stepsDone = x.stepsDone;
@@ -165,6 +166,67 @@ export function dedupeClips(list) {
     out.push(merged);
   }
   return { clips: out, removed };
+}
+
+// — pinning & manual order on the shelf —
+// The shelf's order IS the clips array order (saves prepend, so newest sits on
+// top). Two owner controls layer on that: a pin floats a clip to the top of its
+// shelf and keeps it there as new saves land below it; drag-to-arrange rewrites
+// the saved order by hand. Both are pure here so the checks can run them.
+
+// A pinned clip carries a pinnedAt stamp (truthy = pinned). The stamp keeps
+// "when it was pinned" honest and leaves room for future sort tweaks; order
+// among pins is still the array order, same as everything else.
+export function isPinned(clip) {
+  return !!(clip && clip.pinnedAt);
+}
+
+// Display order for one shelf's (already filtered) clips: pinned first, keeping
+// their relative array order, then the rest in array order. Stable — equal-group
+// clips never shuffle. Returns the same array ref when nothing is pinned, so an
+// all-unpinned shelf causes no churn.
+export function orderForShelf(list) {
+  if (!list.some(isPinned)) return list;
+  const pinned = [], rest = [];
+  for (const c of list) (isPinned(c) ? pinned : rest).push(c);
+  return [...pinned, ...rest];
+}
+
+// Toggle a clip's pin. Pinning stamps pinnedAt; unpinning drops the key entirely
+// (so an unpinned clip is byte-identical to one that was never pinned — the sync
+// diff stays quiet). Returns a new array only when something actually changed.
+export function togglePin(clips, id, now = new Date().toISOString()) {
+  let changed = false;
+  const next = clips.map((c) => {
+    if (c.id !== id) return c;
+    changed = true;
+    if (c.pinnedAt) {
+      const { pinnedAt, ...rest } = c;
+      return rest;
+    }
+    return { ...c, pinnedAt: now };
+  });
+  return changed ? next : clips;
+}
+
+// Drag-to-arrange on the shelf. `visibleIds` is the ordered id list the owner is
+// looking at (already pinned-first); move the clip at `from` to `to`, and
+// reflect it in the full array by rewriting ONLY the slots those visible clips
+// occupy — clips hidden by a filter or living on the other shelf never move.
+// Out-of-range / no-op returns the same array ref so the sync diff stays quiet.
+export function reorderClips(clips, visibleIds, from, to) {
+  if (
+    from === to ||
+    from < 0 || to < 0 ||
+    from >= visibleIds.length || to >= visibleIds.length
+  ) return clips;
+  const ids = [...visibleIds];
+  const [moved] = ids.splice(from, 1);
+  ids.splice(to, 0, moved);
+  const visible = new Set(visibleIds);
+  const byId = new Map(clips.map((c) => [c.id, c]));
+  let k = 0;
+  return clips.map((c) => (visible.has(c.id) ? byId.get(ids[k++]) || c : c));
 }
 
 // One honest sentence about what an inbox drain just did — the Shortcut path

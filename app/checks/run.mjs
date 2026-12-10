@@ -384,12 +384,15 @@ const bundle = readFileSync(join(distDir, bundleFile), "utf8");
 const keysBaked = /[a-z0-9]{15,}\.supabase\.co/.test(bundle) || /sb_publishable_[A-Za-z0-9_-]{10,}/.test(bundle) || /eyJ[A-Za-z0-9_-]{60,}\./.test(bundle);
 console.log(keysBaked ? "  (keyed build — auth screen expected at boot)" : "  (keyless build — local-only)");
 ok("official players only", bundle.includes("tiktok.com/player/v1/") && bundle.includes("youtube.com/embed/"));
-ok("build stamp present", bundle.includes("mutoscope build 9"));
+ok("build stamp present", bundle.includes("mutoscope build 12"));
 ok("gallery palette baked, flipbook kraft+tangerine gone",
   bundle.includes("#F1F1EF") && bundle.includes("#50657F") &&
   !bundle.includes("#EDE4D3") && !bundle.includes("#F06A28"));
-ok("safe-area spacers baked (notch + home indicator)",
-  bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom"));
+ok("dark theme palette baked (opt-in)",
+  bundle.includes("#15161A") && bundle.includes("mu_theme") && bundle.includes("Appearance"));
+ok("safe-area spacers baked (all four insets: notch, home indicator, side)",
+  bundle.includes("safe-area-inset-top") && bundle.includes("safe-area-inset-bottom") &&
+  bundle.includes("safe-area-inset-left") && bundle.includes("safe-area-inset-right"));
 ok("shortcut drain reports itself", bundle.includes("arrived from your Shortcut"));
 ok("duplicate sweep baked", bundle.includes("tidied") && bundle.includes("duplicate save"));
 ok("friends SQL ships in-app (Copy the SQL path)",
@@ -422,6 +425,37 @@ async function boot({ search = "", preload = null, skipLogin = true, fetchStub =
   const { doc } = await boot();
   ok("boots to the empty reel", doc.body.textContent.includes("The reel is empty"));
   ok("marquee renders", doc.body.textContent.includes("Mutoscope"));
+}
+
+{
+  // Settings → Appearance: dark mode is opt-in, defaults to light, persists,
+  // and re-themes the live tree (the active palette `P` is swapped in place).
+  const { doc, window } = await boot();
+  const gear = [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Settings");
+  ok("settings gear in the header", !!gear);
+  ok("default theme is light, not forced dark", (window.localStorage.getItem("mu_theme") || "light") === "light");
+  gear.click();
+  await new Promise((r) => setTimeout(r, 50));
+  ok("settings sheet opens on Appearance", doc.body.textContent.includes("Appearance"));
+  const darkBtn = [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "Dark");
+  const lightBtn = [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "Light");
+  ok("Light + Dark both offered, Light active", !!darkBtn && !!lightBtn && lightBtn.getAttribute("aria-pressed") === "true");
+  darkBtn.click();
+  await new Promise((r) => setTimeout(r, 50));
+  ok("choosing Dark persists to this device", window.localStorage.getItem("mu_theme") === "dark");
+  ok("Dark becomes the active choice (tree re-themed)", darkBtn.getAttribute("aria-pressed") === "true");
+  lightBtn.click();
+  await new Promise((r) => setTimeout(r, 50));
+  ok("switching back to Light persists", window.localStorage.getItem("mu_theme") === "light");
+}
+
+{
+  // A saved Dark choice is honored at first boot — no OS override, no flash.
+  const { doc } = await boot({ preload: { mu_theme: "dark" } });
+  [...doc.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Settings").click();
+  await new Promise((r) => setTimeout(r, 50));
+  const darkBtn = [...doc.querySelectorAll("button")].find((b) => b.textContent.trim() === "Dark");
+  ok("saved dark choice applied at boot", !!darkBtn && darkBtn.getAttribute("aria-pressed") === "true");
 }
 
 if (keysBaked) {

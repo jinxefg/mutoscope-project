@@ -34,7 +34,14 @@ import { createSyncEngine } from "./sync.js";
 //    kept to avoid renaming ~20 call sites). Theming lives on the chrome,
 //    never on the video surface (the one hard art rule): anything drawn OVER a
 //    poster or the player sits on a dark scrim, so it uses ONMEDIA. ─────────
-const P = {
+// Appearance: Light is the default (the Gallery wall above); Dark is an opt-in
+// choice in Settings → Appearance, never forced (not even by the OS). Dark keeps
+// the same quiet-gallery logic — a near-black neutral canvas that recedes so the
+// video thumbnails still carry the color — with the slate accent and brick
+// danger lifted just enough to read on dark. KEY NAMES ARE IDENTICAL in both
+// themes, so every call site re-themes from the one active object `P`. This is
+// the Settings/Appearance pattern meant to be shared across Allysa's apps.
+const LIGHT = {
   bg: "#F1F1EF",        // page — soft neutral paper (faint cool-gray, no sand)
   surface: "#FFFFFF",   // cards / sheets — clean paper
   surfaceHi: "#FFFFFF",  // inputs / elevated surfaces
@@ -48,6 +55,47 @@ const P = {
   onAccent: "#FFFFFF",  // text/icon sitting on a slate (brass) or danger fill
   onCat: "#FFFFFF",     // text on a FILLED category chip (muted colors read mid)
 };
+const DARK = {
+  bg: "#15161A",        // page — near-black cool paper; the gallery at night
+  surface: "#1E2026",   // cards / sheets — a quiet step up from the canvas
+  surfaceHi: "#262932",  // inputs / elevated surfaces
+  border: "#30333C",    // hairline — low-contrast on dark
+  brass: "#8AA6C8",     // accent lifted so the slate reads on dark (same hue)
+  brassSoft: "rgba(138,166,200,0.18)",
+  cream: "#E7E9ED",     // primary foreground — light cool ink
+  muted: "#9BA0AB",     // secondary text
+  mutedDeep: "#6E7480", // dimmest text / captions
+  danger: "#E07B70",    // destructive — brick lifted for contrast on dark
+  onAccent: "#15161A",  // dark text/icon ON the lifted (light) slate or danger
+  onCat: "#FFFFFF",     // text on a FILLED category chip
+};
+const THEMES = { light: LIGHT, dark: DARK };
+const THEME_ORDER = ["light", "dark"];
+const THEME_LABEL = { light: "Light", dark: "Dark" };
+
+function loadThemeMode() {
+  try { return localStorage.getItem("mu_theme") === "dark" ? "dark" : "light"; }
+  catch { return "light"; }
+}
+
+// `P` is the ACTIVE palette — a live module binding that every render reads.
+// Swapping it (plus a top-level state bump in App) re-themes the whole tree:
+// all ~340 call sites dereference `P.x` at render time, none capture a snapshot.
+let P = THEMES[loadThemeMode()]; // eslint-disable-line prefer-const
+
+function applyTheme(mode) {
+  P = THEMES[mode] || LIGHT;
+  try { localStorage.setItem("mu_theme", mode); } catch { /* ignore */ }
+  try {
+    const m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.setAttribute("content", P.bg);
+    document.documentElement.style.colorScheme = mode === "dark" ? "dark" : "light";
+    if (document.body) document.body.style.background = P.bg;
+  } catch { /* ignore */ }
+}
+
+// Paint the saved choice before React's first render so there's no light flash.
+applyTheme(loadThemeMode());
 // Light text/icons over the dark poster + player scrim — theme-independent, by
 // the art rule the video surface stays neutral so its overlays stay light.
 const ONMEDIA = "#ECEDEF";
@@ -61,6 +109,11 @@ const SERIF = "ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system,
 // by these (the same treatment Read Later's header and sheets got).
 const SAFE_TOP = "env(safe-area-inset-top, 0px)";
 const SAFE_BOTTOM = "env(safe-area-inset-bottom, 0px)";
+// Landscape / edge-to-edge: the side notch + rounded corners eat the horizontal
+// edges too. Edge-pinned surfaces (the app shell, the swipe chrome, every
+// bottom sheet) pad by these so nothing hides under the notch.
+const SAFE_LEFT = "env(safe-area-inset-left, 0px)";
+const SAFE_RIGHT = "env(safe-area-inset-right, 0px)";
 
 // ── Tiny icon kit (inline SVG paths, stroke style) ──────────────────────────
 const ICONS = {
@@ -81,6 +134,7 @@ const ICONS = {
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
   search: "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4.35-4.35",
   grip: "M5 9h14M5 15h14",
+  settings: "M15 12a3 3 0 10-6 0 3 3 0 006 0zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z",
 };
 function Ico({ d, color = P.cream, size = 20, width = 1.8 }) {
   return (
@@ -267,7 +321,7 @@ function AuthScreen({ onSkip }) {
 }
 
 // ── Account sheet ────────────────────────────────────────────────────────────
-function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
+function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose, onOpenSettings }) {
   const [pw, setPw] = useState("");
   const [pwMsg, setPwMsg] = useState(null); // {ok, text}
   // The password box collapses behind a quiet link, and stays collapsed once
@@ -329,7 +383,7 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 120,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 42px)`, borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px calc(20px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 42px) calc(20px + ${SAFE_LEFT})`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 18px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
@@ -353,6 +407,14 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
         </div>
 
         <button onClick={onSyncNow} disabled={syncState.status === "syncing"} style={rowBtn}>Sync now</button>
+
+        {onOpenSettings && (
+          <button onClick={onOpenSettings} style={{
+            ...rowBtn, marginTop: 8, display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+          }}>
+            <Ico d={ICONS.settings} color={P.cream} size={16} /> Settings
+          </button>
+        )}
 
         {pwOpen ? (
           <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
@@ -405,6 +467,57 @@ function AccountSheet({ email, syncState, onSyncNow, onSignOut, onClose }) {
         <button onClick={onSignOut} style={{ ...rowBtn, marginTop: 14, background: "transparent", color: P.danger }}>Sign out</button>
         <p style={{ color: P.mutedDeep, fontSize: 12, margin: "13px 0 0", lineHeight: 1.5 }}>
           Signing out keeps your clips on this device — they just stop syncing until you sign back in.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ── Settings sheet ───────────────────────────────────────────────────────────
+// The app's one Settings surface — opened from the header gear (and, when sign-in
+// returns via the PocketBase port, from a row in the Account sheet above). Holds
+// device preferences; first of them is Appearance. Dark mode is OPT-IN: Light is
+// the default and the OS never flips it — the choice is a plain segmented control
+// here. This is the shared Settings/Appearance pattern for Allysa's apps.
+function SettingsSheet({ themeMode, onThemeChange, onClose }) {
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 128,
+      display: "flex", flexDirection: "column", justifyContent: "flex-end", fontFamily: SANS,
+    }} onClick={onClose}>
+      <div style={{
+        background: P.surface, borderRadius: "22px 22px 0 0", borderTop: `1px solid ${P.border}`,
+        padding: `20px calc(20px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 40px) calc(20px + ${SAFE_LEFT})`,
+      }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 18px" }} />
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+          <span style={{ fontWeight: 700, fontSize: 17, fontFamily: SERIF, color: P.brass }}>Settings</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+            <Ico d={ICONS.x} color={P.muted} size={18} />
+          </button>
+        </div>
+
+        <p style={{ margin: "0 0 10px", fontSize: 12.5, fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: P.mutedDeep }}>
+          Appearance
+        </p>
+        <div role="group" aria-label="Theme" style={{
+          display: "flex", gap: 6, padding: 4, background: P.bg,
+          border: `1px solid ${P.border}`, borderRadius: 14,
+        }}>
+          {THEME_ORDER.map((mode) => {
+            const active = themeMode === mode;
+            return (
+              <button key={mode} onClick={() => onThemeChange(mode)} aria-pressed={active} style={{
+                flex: 1, padding: "11px 0", borderRadius: 11, cursor: "pointer", border: "none",
+                background: active ? P.brass : "transparent",
+                color: active ? P.onAccent : P.muted, fontWeight: 700, fontSize: 14,
+                fontFamily: "inherit",
+              }}>{THEME_LABEL[mode]}</button>
+            );
+          })}
+        </div>
+        <p style={{ color: P.mutedDeep, fontSize: 12, margin: "10px 0 0", lineHeight: 1.5 }}>
+          Dark is a choice, not a default — Mutoscope stays on Light until you pick it, and your pick is remembered on this device.
         </p>
       </div>
     </div>
@@ -504,7 +617,7 @@ function FriendsSheet({ social, onClaim, onRequest, onRespond, onClose }) {
     }} onClick={onClose}>
       <div style={{
         background: P.surface, borderRadius: "22px 22px 0 0", borderTop: `1px solid ${P.border}`,
-        padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, maxHeight: "82dvh", overflowY: "auto",
+        padding: `20px calc(20px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 40px) calc(20px + ${SAFE_LEFT})`, maxHeight: "82dvh", overflowY: "auto",
       }} onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 18px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
@@ -663,7 +776,7 @@ function ShareSheet({ clip, social, onSend, onOpenFriends, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.78)", zIndex: 148,
       display: "flex", flexDirection: "column", justifyContent: "flex-end", fontFamily: SANS,
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px calc(20px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 40px) calc(20px + ${SAFE_LEFT})`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
@@ -802,7 +915,7 @@ function CategoryPickerSheet({ cats, current, onPick, onManage, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", zIndex: 140,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px calc(20px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 40px) calc(20px + ${SAFE_LEFT})`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
@@ -1090,7 +1203,7 @@ function SaveSheet({ cats, defaultCat, prefill, onSave, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 130,
       display: "flex", flexDirection: "column", justifyContent: "flex-end",
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px calc(20px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 40px) calc(20px + ${SAFE_LEFT})`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
         <span style={{ fontWeight: 700, fontSize: 16, fontFamily: SERIF, color: P.brass, display: "block", marginBottom: 12 }}>
@@ -1344,7 +1457,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
 
       {/* Chrome — brass on black, wrapped around the players, never over them */}
       <div style={{
-        position: "fixed", top: 0, left: 0, right: 0, padding: `calc(${SAFE_TOP} + 12px) 14px 12px`,
+        position: "fixed", top: 0, left: 0, right: 0, padding: `calc(${SAFE_TOP} + 12px) calc(14px + ${SAFE_RIGHT}) 12px calc(14px + ${SAFE_LEFT})`,
         display: "flex", alignItems: "center", justifyContent: "space-between",
         pointerEvents: "none", fontFamily: SANS,
       }}>
@@ -1362,7 +1475,7 @@ function SwipePager({ clips, cats, startIndex, onWatched, onDelete, onRecat, onM
       </div>
 
       <div style={{
-        position: "fixed", left: 0, right: 0, bottom: 0, padding: `10px 14px calc(${SAFE_BOTTOM} + 26px)`,
+        position: "fixed", left: 0, right: 0, bottom: 0, padding: `10px calc(14px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 26px) calc(14px + ${SAFE_LEFT})`,
         display: "flex", alignItems: "center", gap: 8, fontFamily: SANS,
         background: "linear-gradient(180deg, transparent, rgba(0,0,0,0.55))", pointerEvents: "none",
       }}>
@@ -1545,7 +1658,7 @@ function NotesSheet({ clip, session, onCache, onSetKind, onClose }) {
       position: "fixed", inset: 0, background: "rgba(0,0,0,0.78)", zIndex: 145,
       display: "flex", flexDirection: "column", justifyContent: "flex-end", fontFamily: SANS,
     }} onClick={onClose}>
-      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px 20px calc(${SAFE_BOTTOM} + 40px)`, borderTop: `1px solid ${P.border}` }}
+      <div style={{ background: P.surface, borderRadius: "22px 22px 0 0", padding: `20px calc(20px + ${SAFE_RIGHT}) calc(${SAFE_BOTTOM} + 40px) calc(20px + ${SAFE_LEFT})`, borderTop: `1px solid ${P.border}` }}
         onClick={(e) => e.stopPropagation()}>
         <div style={{ width: 36, height: 4, background: P.border, borderRadius: 2, margin: "0 auto 16px" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
@@ -1801,6 +1914,12 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [authSkipped, setAuthSkipped] = useState(() => localStorage.getItem("mu_skip_login") === "1");
   const [showAccount, setShowAccount] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [themeMode, setThemeMode] = useState(loadThemeMode);
+  const changeTheme = useCallback((mode) => {
+    applyTheme(mode);      // swaps the live `P`, persists, repaints chrome/meta
+    setThemeMode(mode);    // re-render so every `P.x` reads the new palette
+  }, []);
   const [syncState, setSyncState] = useState({ status: "idle", at: null, error: null });
   const [social, setSocial] = useState(null); // fetchSocial result, null while loading
   const [shares, setShares] = useState([]); // clips friends dropped off, oldest first
@@ -2234,7 +2353,10 @@ export default function App() {
   );
 
   return (
-    <div style={{ background: P.bg, minHeight: "100dvh", color: P.cream, fontFamily: SANS }}>
+    <div style={{
+      background: P.bg, minHeight: "100dvh", color: P.cream, fontFamily: SANS,
+      paddingLeft: SAFE_LEFT, paddingRight: SAFE_RIGHT,
+    }}>
       <style>{`
         *{box-sizing:border-box}
         input{outline:none}
@@ -2279,6 +2401,13 @@ export default function App() {
             {session && <span style={{ position: "absolute", top: 6, right: 6, width: 6, height: 6, borderRadius: 3, background: P.brass }} />}
           </button>
         )}
+        <button onClick={() => setShowSettings(true)} aria-label="Settings" style={{
+          background: P.surface, border: `1px solid ${P.border}`, borderRadius: 12,
+          width: 38, height: 38, cursor: "pointer", display: "flex", alignItems: "center",
+          justifyContent: "center",
+        }}>
+          <Ico d={ICONS.settings} color={P.muted} size={18} />
+        </button>
         <button onClick={() => {
           const next = !(searchOpen || q);
           setSearchOpen(next);
@@ -2507,7 +2636,12 @@ export default function App() {
         <AccountSheet email={session.user.email} syncState={syncState}
           onSyncNow={runFullSync}
           onSignOut={async () => { await supabase.auth.signOut(); setShowAccount(false); }}
+          onOpenSettings={() => { setShowAccount(false); setShowSettings(true); }}
           onClose={() => setShowAccount(false)} />
+      )}
+      {showSettings && (
+        <SettingsSheet themeMode={themeMode} onThemeChange={changeTheme}
+          onClose={() => setShowSettings(false)} />
       )}
       {showFriends && session && (
         <FriendsSheet social={social}
